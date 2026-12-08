@@ -1,0 +1,362 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>技术备答 · Effect Handler 与 Trace Semantics</title>
+<style>
+  :root {
+    color: #172f41;
+    background: #e8edef;
+    font: 18px/1.45 "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 24px; }
+  h1, h2, h3, p, pre { margin: 0; }
+  .slide {
+    width: 1280px;
+    height: 720px;
+    position: relative;
+    background: white;
+    margin: 0 auto 24px;
+    padding: 12px 18px 0;
+  }
+  h1 { margin-left: 2px; color: #990000; font-size: 26px; line-height: 38px; }
+  .band {
+    margin-top: 15px;
+    background: #80d4e0;
+    color: #000;
+    text-align: center;
+    font-size: 19px;
+    font-weight: 700;
+    line-height: 36px;
+  }
+  .frame { position: absolute; inset: 63px 11px 12px 14px; border: 1px solid #d3cece; }
+  .body { position: absolute; inset: 119px 48px 32px; }
+  .lead { font-size: 21px; line-height: 32px; }
+  .pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; margin-top: 17px; }
+  .card { background: #f2f8fa; border: 1px solid #b8d3db; padding: 16px 18px; }
+  .intro .card { padding: 18px 20px; }
+  .intro .explain { font-size: 18px; line-height: 28px; }
+  .intro h2 + .explain { margin-top: 8px; }
+  .intro .source { margin-top: 8px; }
+  .rules { margin-top: 14px; }
+  .rules .handler { padding: 13px 15px; }
+  .rules .explain { margin-top: 4px; }
+  .phases { margin-top: 8px; }
+  .phases .handler { padding: 13px 18px; }
+  .phases .explain { margin-top: 4px; }
+  .fields { margin-top: 12px; }
+  .fields .code { margin-top: 0; }
+  h2 { color: #14576a; font-size: 22px; line-height: 33px; }
+  .source { color: #3f5e6f; font-size: 16px; line-height: 24px; }
+  .code, .mono { font-family: Consolas, "Microsoft YaHei", monospace; }
+  .code {
+    background: #fff;
+    border: 1px solid #d6e5ea;
+    padding: 10px 12px;
+    margin-top: 10px;
+    font-size: 17px;
+    line-height: 23px;
+    white-space: pre;
+  }
+  .section-title { margin-top: 17px; }
+  .handlers { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-top: 8px; }
+  .handler { background: #eff7f8; border: 1px solid #b8d3db; padding: 11px 15px; }
+  h3 { color: #14576a; font-size: 19px; line-height: 28px; }
+  .constructor { font-size: 17px; font-weight: 700; line-height: 25px; }
+  .explain { font-size: 16px; line-height: 24px; }
+  .effect-flow { margin: 2px 0 0; }
+  .effect-flow svg { display: block; width: 980px; max-width: 100%; height: auto; margin: 0 auto; }
+  .effect-page .implementations { grid-template-columns: 0.85fr 1.15fr; }
+  .implementations .calculation { border-left: 4px solid #8063a6; }
+  .implementations .transfer { border-left: 4px solid #267b89; }
+  .effect-page .exp-op { background: #f1ebf8; color: #51346e; font-weight: 700; }
+  .intro .trace-definition { padding: 12px 18px; }
+  .trace-definition h2 { display: flex; align-items: center; gap: 28px; }
+  .trace-definition .sequence { font-size: 18px; font-weight: 500; }
+  .sequence .prefix { background: #d2ecef; padding: 2px 6px; }
+  .sequence .next { background: #eee6f5; color: #51346e; padding: 2px 6px; }
+  .intro .rules .handler { padding: 10px 14px; }
+  .intro .rules .explain { font-size: 17px; line-height: 24px; }
+  .intro .law-statement { margin: 4px 0; font-size: 18px; color: #14576a; }
+  .intro .section-title { margin-top: 6px; }
+  .intro .phases .handler { padding-block: 10px; }
+  .effect-page .pair { margin-top: 8px; }
+  .effect-page .card { padding: 8px 14px; }
+  .effect-page h2 { font-size: 20px; line-height: 28px; }
+  .effect-page .source { font-size: 15px; line-height: 20px; }
+  .effect-page .ir { min-height: 154px; margin-top: 4px; padding: 4px 10px; font-size: 16px; line-height: 18px; }
+  .effect-page .handler { padding: 6px 12px; }
+  .effect-page .constructor { line-height: 22px; }
+  .effect-page .explain { font-size: 15px; line-height: 20px; }
+  .trace { width: 100%; margin-top: 10px; border-collapse: separate; border-spacing: 0; table-layout: fixed; }
+  .trace th, .trace td { padding: 0; }
+  .trace tr { background: #fff; }
+  .trace thead tr { background: #dceef1; }
+  .trace tr + tr td { border-top: 1px solid #e1e9ec; }
+  .trace .swapped { background: #e3f3f5; }
+  .trace .blocked { background: #fff1e4; color: #873d13; }
+  .cell { display: block; margin: 0 8px; line-height: 31px; font-size: 16px; text-align: left; }
+  .trace .mono { font-size: 16px; white-space: pre; }
+  .trace .index { width: 54px; }
+  .trace .round { width: 104px; }
+  .trace .pipe { width: 71px; }
+  .detail { margin-top: 11px; }
+  .tuple { font-size: 16px; line-height: 21px; padding-block: 7px; margin-top: 5px; }
+  .takeaway { margin-top: 14px; padding: 9px 12px; background: #e3f3f5; border-left: 4px solid #188094; }
+  .takeaway.warn { background: #fff1e4; border-left-color: #b75c2f; }
+  .takeaway.warn h3 { color: #873d13; }
+  .legend { margin-top: 14px; color: #3f5e6f; font-size: 16px; line-height: 24px; }
+  @page { size: 13.3333in 7.5in; margin: 0; }
+  @media print {
+    body { margin: 0; }
+    .slide { margin: 0; break-after: page; print-color-adjust: exact; }
+    .slide:last-child { break-after: auto; }
+  }
+</style>
+
+<section class="slide effect-page" aria-label="技术备答 01 · Effect Handler">
+  <div class="frame" aria-hidden="true"></div>
+  <h1>技术备答 01：解释器如何通过 effect handler 支持多种 IR</h1>
+  <p class="band">双缓冲用例 #316（issue316/missing-ready）</p>
+  <div class="body">
+    <p class="lead" data-text>三轮依次选用输入缓冲区 A、B、A。每轮发起 1024 个 f16 元素的复制和指数计算。</p>
+    <figure class="effect-flow">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="-14 -14 1130.03125 250" width="1131" height="250"
+           role="img" aria-labelledby="effect-flow-title effect-flow-desc" data-box>
+        <title id="effect-flow-title">多阶段 IR 的 Effect Handler 执行流程</title>
+        <desc id="effect-flow-desc">解释器执行本例的 linalg.elemwise_unary 时，将 issued 登记为调度候选。Scheduler 选中 issued 后发射指数任务，done 进入待完成集合。随后选中 done 时，任务发出 Tensor_operation，由计算handler 执行指数运算。</desc>
+        <defs>
+          <marker id="effect-flow-end" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9"
+                  refX="6" refY="5" viewBox="0 0 10 10" orient="auto">
+            <path d="M0 0 L10 5 L0 10 Z" fill="#49636f"/>
+          </marker>
+          <marker id="effect-flow-start" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9"
+                  refX="4.5" refY="5" viewBox="0 0 10 10" orient="auto">
+            <path d="M0 5 L10 10 L10 0 Z" fill="#49636f"/>
+          </marker>
+        </defs>
+        <g fill="none" stroke="#49636f" stroke-width="2" marker-end="url(#effect-flow-end)">
+          <path d="M163.016 31 H204.031 L257.308 72.255"/>
+          <path d="M180.031 182 H204.031 L257.308 140.745"/>
+          <path d="M392.531 106.5 H427"/>
+          <path d="M480 75.5 V41" stroke-dasharray="4 3"/>
+          <path d="M510 37 V72" stroke-dasharray="4 3"/>
+          <path data-phase="issued" d="M558 75.5 L610 30 H696" stroke="#8063a6" stroke-width="2.5"/>
+          <path data-phase="done" d="M700 55 H638 L601 90 H587" stroke="#8063a6" stroke-dasharray="5 3"/>
+          <path data-phase="issued" d="M558 137.5 L610 183 H696" stroke="#267b89" stroke-width="2.5"/>
+          <path data-phase="done" d="M700 158 H638 L601 123 H587" stroke="#267b89" stroke-dasharray="5 3"/>
+          <path d="M874 35.5 H901 L939 73" marker-start="url(#effect-flow-start)"/>
+          <path d="M874 177.5 H901 L939 140" marker-start="url(#effect-flow-start)"/>
+        </g>
+        <g fill="#172f41" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="18" text-anchor="middle">
+          <g class="flow-node" transform="translate(90.016 31)">
+            <rect x="-73" y="-31" width="146" height="62" fill="#edf6f8" stroke="#578997" stroke-width="1.5"/>
+            <text><tspan x="0" y="-3">HFusion</tspan><tspan x="0" y="15">复制、指数计算</tspan></text>
+          </g>
+          <g class="flow-node" transform="translate(90.016 182)">
+            <rect x="-90.016" y="-40" width="180.031" height="80" fill="#edf6f8" stroke="#578997" stroke-width="1.5"/>
+            <text><tspan x="0" y="-12">HIVM</tspan><tspan x="0" y="6">load、vexp</tspan><tspan x="0" y="24">set_flag、wait_flag</tspan></text>
+          </g>
+          <g class="flow-node" transform="translate(301.531 106.5)">
+            <rect x="-91" y="-31" width="182" height="62" fill="#d5edf1" stroke="#317183" stroke-width="1.7"/>
+            <text><tspan x="0" y="-3">统一解析为 MLIR AST</tspan><tspan x="0" y="17" font-size="15">保留源操作名称与位置</tspan></text>
+          </g>
+          <g class="flow-node" transform="translate(507 106.5)">
+            <rect x="-76" y="-31" width="152" height="62" fill="#d5edf1" stroke="#317183" stroke-width="1.7"/>
+            <text><tspan x="0" y="-3">解释器</tspan><tspan x="0" y="17" font-size="14">执行 AST 中的源指令</tspan></text>
+          </g>
+          <g class="flow-node" transform="translate(495 18)">
+            <rect x="-63" y="-19" width="126" height="38" fill="#edf2f4" stroke="#526d7b" stroke-width="1.7"/>
+            <text y="6">Scheduler</text>
+          </g>
+          <g class="flow-node" transform="translate(785 35.5)">
+            <rect x="-85" y="-31" width="170" height="62" fill="#f1ebf8" stroke="#8063a6" stroke-width="1.7"/>
+            <text><tspan x="0" y="-3">计算handler</tspan><tspan x="0" y="17" font-family="Consolas, monospace" font-size="16">Tensor_operation</tspan></text>
+          </g>
+          <g class="flow-node" transform="translate(785 177.5)">
+            <rect x="-85" y="-31" width="170" height="62" fill="#d5edf1" stroke="#317183" stroke-width="1.7"/>
+            <text><tspan x="0" y="-3">访存handler</tspan><tspan x="0" y="17" font-family="Consolas, monospace" font-size="16">Copy</tspan></text>
+          </g>
+          <g class="flow-node" transform="translate(993.031 106.5)">
+            <rect x="-109" y="-31" width="218" height="62" fill="#e9f0f3" stroke="#526d7b" stroke-width="1.7"/>
+            <text><tspan x="0" y="-3">全局状态</tspan><tspan x="0" y="15">输入、局部缓冲区、输出</tspan></text>
+          </g>
+          <g transform="translate(904 35.5)">
+            <rect x="-24" y="-19" width="48" height="38" fill="#fff"/>
+            <text y="6">读写</text>
+          </g>
+          <g transform="translate(904 177.5)">
+            <rect x="-24" y="-19" width="48" height="38" fill="#fff"/>
+            <text y="6">读写</text>
+          </g>
+        </g>
+        <g font-family="Consolas, Microsoft YaHei, monospace" font-size="16" text-anchor="middle">
+          <text x="473" y="61" text-anchor="end" fill="#354e59">① issued 进入待执行集合</text>
+          <text x="517" y="61" text-anchor="start" fill="#354e59">选择下一步</text>
+          <text x="628" y="4" font-size="14" textLength="132" lengthAdjust="spacingAndGlyphs" fill="#624184" font-weight="700">vexp / elemwise_unary</text>
+          <text x="662" y="25" font-size="14" fill="#624184">发射</text>
+          <text x="666" y="75" font-size="14" fill="#624184">完成</text>
+          <text x="734" y="98" font-size="14" textLength="280" lengthAdjust="spacingAndGlyphs" fill="#624184">② 选中 issued，发射任务并登记 done</text>
+          <text x="734" y="120" font-size="14" textLength="280" lengthAdjust="spacingAndGlyphs" fill="#624184">③ 选中 done，触发 Tensor_operation</text>
+          <text x="662" y="150" fill="#14576a">完成</text>
+          <text x="662" y="205" fill="#14576a">发射</text>
+          <text x="639" y="225" font-size="14" fill="#14576a">load / copy</text>
+        </g>
+      </svg>
+    </figure>
+    <div class="pair">
+      <article class="card" data-box>
+        <h2 data-text>HFusion · 复制与指数计算</h2>
+        <p class="source" data-text>HFUSION_ASYNC pipeline · 源文件第 15–16 行</p>
+        <div class="code ir" data-box><pre class="mono" data-ir="hfusion" data-text>linalg.copy
+  ins(%subview : memref&lt;1024xf16,
+      strided&lt;[1], offset: ?&gt;&gt;)
+  outs(%2 : memref&lt;1024xf16&gt;)
+
+<span class="exp-op">linalg.elemwise_unary</span> {fun = #linalg.unary_fn&lt;<span class="exp-op">exp</span>&gt;}
+  ins(%2 : memref&lt;1024xf16&gt;)
+  outs(%arg1 : memref&lt;1024xf16&gt;)</pre></div>
+      </article>
+      <article class="card" data-box>
+        <h2 data-text>HIVM · 搬运、同步与指数计算</h2>
+        <p class="source" data-text>第 25–28 行 · <span class="exp-op">vexp</span> → 提交到 V pipeline → 调度器选择完成动作 → 发出 Tensor_operation</p>
+        <div class="code ir" data-box><pre class="mono" data-ir="hivm" data-text>hivm.hir.wait_flag[&lt;PIPE_V&gt;, &lt;PIPE_MTE2&gt;, %event]
+hivm.hir.load ins(%src : !gm_tile)
+  outs(%local : !ub_tile)
+hivm.hir.set_flag[&lt;PIPE_MTE2&gt;, &lt;PIPE_V&gt;, %event]
+<span class="exp-op">hivm.hir.vexp</span> ins(%local : !ub_tile)
+  outs(%output : !ub_tile)</pre></div>
+      </article>
+    </div>
+    <div class="handlers implementations">
+      <article class="handler transfer" data-box>
+        <h3 class="constructor" data-text>Execution_handlers.access</h3>
+        <pre class="mono explain" data-text>| Copy (src,dst) -&gt; Some (fun () -&gt; copy src dst)</pre>
+      </article>
+      <article class="handler calculation" data-box>
+        <h3 class="constructor" data-text>Execution_handlers.compute</h3>
+        <pre class="mono explain" data-text>| <span class="exp-op">Tensor_operation</span> (op,args,combine) -&gt;
+    Some (fun () -&gt; Execution_tensor.run op args ~combine)</pre>
+      </article>
+    </div>
+  </div>
+  <template data-notes>
+展示 issue316/missing-ready 中两种 IR 的实际指令，长行按操作数换行。三轮共读取 3072 个 f16 元素，A、B、A 分别由 HFusion 的 %2 和 HIVM 的 %local 指代。两个版本各自在解释器内维护输入、局部缓冲区和输出。
+
+解释器沿 MLIR AST 执行源操作。在调度点，Scheduler 从当前可执行的动作中选择下一步，例如提交一项任务或执行一项任务的完成动作。HFusion 的 linalg.copy 与 linalg.elemwise_unary 都提交到 HFUSION_ASYNC。HIVM 的 load 提交到 MTE2，vexp 提交到 V。执行复制任务的完成动作时，任务代码发出 Copy，由 H4 的 access 处理；执行指数计算任务的完成动作时，任务代码发出 Tensor_operation，由 H3 的 compute 处理。HIVM 中，当前循环先等待 V→MTE2 的释放，再搬运和发送 MTE2→V 的就绪令牌。
+
+源程序见 benchmarks/ir-pairs/issue316/missing-ready/hfusion.mlir 第 15–16 行和 examples/kernels/issue316_missing_ready_hivm.mlir 第 25–28 行。Effect 及处理入口见 lib/hivm/source_execution.ml、lib/hivm/execution_handlers.ml、lib/hivm/execution_queue.ml。
+  </template>
+</section>
+
+<section class="slide intro" aria-label="技术备答 02 · Trace Semantics 原理">
+  <div class="frame" aria-hidden="true"></div>
+  <h1>技术备答 02 · Trace Semantics 如何约束执行顺序</h1>
+  <p class="band">硬件行为建模与缺陷定位</p>
+  <div class="body">
+    <article class="card trace-definition" data-box>
+      <h2 data-text>Candidate trace</h2>
+      <p class="explain" data-text>一条 trace 是程序各个 stream 产生的有限事件序列。<b>issued</b> 记录 stream 发出的动作，<b>done</b> 记录 pipeline 完成的任务及其内存写回。</p>
+      <p class="explain" data-text>对每个 stream，依次读出它的 issued 动作，必须与该 stream 的 control plan 从开头起逐项一致。</p>
+    </article>
+    <h2 class="section-title" data-text>Candidate trace 何时合法？</h2>
+    <p class="explain" data-text>固定 allocation witness，根据此前事件的 pipeline、token 和 memory 状态逐事件检查。全部通过以下三条公理，trace 即合法。</p>
+    <div class="handlers rules">
+      <article class="handler" data-box>
+        <h3 data-text>A<sub>Q</sub> · pipeline / queue_law</h3>
+        <p class="law-statement" data-text>Qᵤ(s,p) = U · [ι] · V，j = |U|</p>
+        <p class="explain" data-text>done(s,p,j,ι,δ) 移除位置 j 的 ι。setflag 或 barrier 要求 U 为空；operation 或 waitflag 要求 open(U)，即 U 中没有 waitflag 或 barrier。</p>
+      </article>
+      <article class="handler" data-box>
+        <h3 data-text>A<sub>T</sub> · token / flag_law</h3>
+        <p class="law-statement" data-text>setflag：0 → 1　waitflag：1 → 0</p>
+        <p class="explain" data-text>按 stream、源和目标 pipeline、flag 匹配 token。block setflag 要求所有目标 bit 为 0，并同时置 1。各 receiver 只清自己的 bit；ScalarWait 在 issued 时消费。</p>
+      </article>
+      <article class="handler" data-box>
+        <h3 data-text>A<sub>M</sub> · memory_law</h3>
+        <p class="law-statement" data-text>R ∪ W ⊆ Accessible(s) ∩ dom(μᵤ)</p>
+        <p class="explain" data-text>issue 确定 footprint (R,W)。done 从 μᵤ 读取 R，按 evaluate 计算 patch δ，在同一 event 写回 μᵤ ⊕ δ。δ 中地址须唯一且属于 W；同步操作要求 δ 为空。</p>
+      </article>
+    </div>
+    <h2 class="section-title" data-text>给定一个合法 prefix u，如何判定错误？</h2>
+    <div class="pair phases">
+      <article class="handler" data-box>
+        <h3 data-text>数据竞争</h3>
+        <p class="explain" data-text>两个不同位置的 operation 均满足 open(U)，且一方的写集合与另一方的读集合或写集合相交。</p>
+      </article>
+      <article class="handler" data-box>
+        <h3 data-text>同步死锁</h3>
+        <p class="explain" data-text>程序尚未终止，且不存在事件 e，使得在 u 末尾追加 e 后仍是一条合法轨迹。</p>
+      </article>
+    </div>
+  </div>
+  <template data-notes>
+记号见 docs/core-language-trace-semantics.tex。固定 allocation witness α，Cand 要求每个 stream 的 issued projection 是其 control plan 的 prefix。history 从空 pipeline、全零 token bits 和初始 memory μ₀ 开始，依次应用 after。TraceSemantics.v 中 A_sync 逐个 prefix 检查 queue_law 和 flag_law；trace_semantics 另行检查 candidate 和 memory_law。
+
+issue 将 operation 和 footprint 加到相应 pipeline 末尾；pipebarrier[ALL] 在每条 data pipeline 上各加入一个 barrier，各自完成。block setflag 的 Targets 由 hardware block_edge 和 active streams 决定。data receiver 在 done 时消费 token，scalar receiver 在 issued(ScalarWait) 时消费。Reserve 要求 allocation witness 满足 hardware allocation relation，新地址与 dom(μᵤ) 不相交，初始内容为 Uninit。
+
+race 的位置由 (stream, pipeline, position) 标识，包括同一 pipeline 中的两个不同位置。对每个 operation，U 是该位置之前仍待完成的项目；open(U) 要求其中没有 waitflag 或 barrier。用 issue 时取得的 footprint 检查两个 operation 之间的读写、写读或写写交集。第 3 页的共同 prefix 是 issued copy、issued exp：两个 operation 均已提交，copy 写入 A，exp 读取 A。接下来的两种完成顺序给出该例的回放证据。
+
+终止要求所有执行流的控制程序均已结束，且所有 pipeline 上的任务均已完成。死锁要求前缀合法、未终止且没有合法的下一事件。
+  </template>
+</section>
+
+<section class="slide" aria-label="技术备答 03 · Trace Semantics 例子">
+  <div class="frame" aria-hidden="true"></div>
+  <h1>技术备答 03 · 从双缓冲轨迹定位竞争与死锁</h1>
+  <p class="band">双缓冲用例 #316（issue316/missing-ready）</p>
+  <div class="body">
+    <p class="lead" data-text>固定输入执行三轮（A、B、A）。表内序号从 0 开始，issued 表示发射，done 表示完成。</p>
+    <div class="pair">
+      <article class="card" data-box>
+        <h2 data-text>HFusion · 第 1 轮读写竞争</h2>
+        <p class="source" data-text>移除复制与指数计算之间的 hfusion.barrier</p>
+        <table class="trace" aria-label="HFusion 的两条竞争 trace">
+          <colgroup><col class="index"><col><col></colgroup>
+          <thead><tr data-box><th><span class="cell" data-text>序号</span></th><th><span class="cell" data-text>trace 1</span></th><th><span class="cell" data-text>trace 2</span></th></tr></thead>
+          <tbody>
+            <tr data-box data-hfusion="0"><td><span class="cell mono" data-text>0</span></td><td><span class="cell mono" data-text>issued   copy</span></td><td><span class="cell mono" data-text>issued   copy</span></td></tr>
+            <tr data-box data-hfusion="1"><td><span class="cell mono" data-text>1</span></td><td><span class="cell mono" data-text>issued   exp</span></td><td><span class="cell mono" data-text>issued   exp</span></td></tr>
+            <tr class="swapped" data-box data-hfusion="2"><td><span class="cell mono" data-text>2</span></td><td><span class="cell mono" data-text>done     copy</span></td><td><span class="cell mono" data-text>done     exp</span></td></tr>
+            <tr class="swapped" data-box data-hfusion="3"><td><span class="cell mono" data-text>3</span></td><td><span class="cell mono" data-text>done     exp</span></td><td><span class="cell mono" data-text>done     copy</span></td></tr>
+          </tbody>
+        </table>
+        <aside class="takeaway" data-box>
+          <h3 data-text>缓冲区 A 的读写完成顺序可以交换</h3>
+          <p class="explain" data-text>copy = linalg.copy（第 15 行），写入 A。</p>
+          <p class="explain" data-text>exp = linalg.elemwise_unary（第 16 行），读取 A。</p>
+        </aside>
+      </article>
+      <article class="card" data-box>
+        <h2 data-text>HIVM · 第 3 轮发送令牌受阻</h2>
+        <p class="source" data-text>移除 MTE2→V 的就绪等待 wait_flag</p>
+        <table class="trace" aria-label="HIVM 的终止轨迹节选">
+          <colgroup><col class="index"><col class="round"><col class="pipe"><col></colgroup>
+          <thead><tr data-box><th><span class="cell" data-text>序号</span></th><th><span class="cell" data-text>轮次</span></th><th><span class="cell" data-text>pipeline</span></th><th><span class="cell" data-text>事件</span></th></tr></thead>
+          <tbody>
+            <tr data-box data-hivm="7"><td><span class="cell mono" data-text>7</span></td><td><span class="cell" data-text>第 1 轮 · A</span></td><td><span class="cell mono" data-text>MTE2</span></td><td><span class="cell mono" data-text>done     load</span></td></tr>
+            <tr data-box data-hivm="9"><td><span class="cell mono" data-text>9</span></td><td><span class="cell" data-text>第 1 轮 · A</span></td><td><span class="cell mono" data-text>MTE2</span></td><td><span class="cell mono" data-text>done     set_flag</span></td></tr>
+            <tr data-box data-hivm="31"><td><span class="cell mono" data-text>31</span></td><td><span class="cell" data-text>第 3 轮 · A</span></td><td><span class="cell mono" data-text>MTE2</span></td><td><span class="cell mono" data-text>done     load</span></td></tr>
+            <tr class="blocked" data-box data-hivm="32"><td><span class="cell mono" data-text>32</span></td><td><span class="cell" data-text>第 3 轮 · A</span></td><td><span class="cell mono" data-text>MTE2</span></td><td><span class="cell mono" data-text>issued   set_flag</span></td></tr>
+            <tr data-box data-hivm="43"><td><span class="cell mono" data-text>43</span></td><td><span class="cell" data-text>循环结束</span></td><td><span class="cell mono" data-text>ALL</span></td><td><span class="cell mono" data-text>issued   pipe_barrier</span></td></tr>
+            <tr data-box data-hivm="44"><td><span class="cell mono" data-text>44</span></td><td><span class="cell" data-text>循环结束</span></td><td><span class="cell mono" data-text>V</span></td><td><span class="cell mono" data-text>done     pipe_barrier</span></td></tr>
+          </tbody>
+        </table>
+        <aside class="takeaway warn" data-box>
+          <h3 data-text>status = "deadlock" · 缓冲区 A 的就绪令牌未被消费</h3>
+          <p class="explain" data-text>事件 9 留下 MTE2→V 的令牌。容量为 1，第 3 轮同键的 set_flag（第 27 行）和退出屏障的 MTE2 部分（第 34 行）都无法完成。</p>
+        </aside>
+      </article>
+    </div>
+    <p class="legend" data-text>左侧每条 trace 展示到第二个竞争操作完成，共 4 个事件。右侧从 HIVM 终止轨迹的 45 个事件中节选，保留原始序号。</p>
+  </div>
+  <template data-notes>
+使用离线解释器、BFS 调度、固定配置执行三轮，令牌容量为 1。HFusion 对同一份启动配置和同一轨迹数据库连续执行两次。两个结果均为 returned，schedule.extent 均为 race_prefix。前两个事件相同，两个冲突端点的 done 顺序相反，两个竞争端点都发生在第 1 轮。copy 和 exp 分别表示 linalg.copy 和 linalg.elemwise_unary。
+
+原始 JSON 中每个事件依次记录流编号、操作位置、pipeline、该操作的动态出现编号、事件阶段。表格第一列是事件在 schedule.events 中的位置。HIVM 表格省略中间事件，set_flag 对应的同步键在第 1 和第 3 轮均为 MTE2→V、event 0。事件 9 留下 A 的就绪令牌，第 3 轮事件 32 提交同键 set_flag 后无法完成。事件 43 发起退出屏障，最后一个事件 44 只完成 V 的部分，MTE2 部分和第 3 轮的 set_flag 仍然待完成。结果为 deadlock，schedule.extent 为 terminal，detail 列出这两个 MTE2 阻塞位置。
+
+定位到 benchmarks/ir-pairs/issue316/missing-ready/hfusion.mlir 第 15–16 行，以及 examples/kernels/issue316_missing_ready_hivm.mlir 第 27、34 行。左侧展示该输入下解释器回放的两条 HFusion trace。
+  </template>
+</section>
+</html>
