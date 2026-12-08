@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AscendNPU IR Interpreter · 难题揭榜</title>
+  <style>
+    :root {
+      --red: #a00000;
+      --section: #80d4e0;
+      --frame: #d3cece;
+      --text: #181818;
+      --table-text: #263a46;
+      font-family: "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+      color: var(--text);
+      background: #ececec;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 20px 14px; }
+    h1, h2, h3, p, ul, ol { margin: 0; }
+    .page {
+      width: min(1280px, 100%);
+      aspect-ratio: 16 / 9;
+      margin-inline: auto;
+      box-shadow: 0 3px 15px #0002;
+      overflow: hidden;
+    }
+    .slide {
+      width: 1280px;
+      height: 720px;
+      position: relative;
+      background: white;
+      transform-origin: top left;
+    }
+    .slide-title {
+      position: absolute;
+      inset: 12.4px 20px auto 20.5px;
+      color: #990000;
+      font-size: 26.7px;
+      font-weight: 700;
+      line-height: 37px;
+    }
+    .column {
+      position: absolute;
+      inset-block: 63.5px 13px;
+      border: 1.4px solid var(--frame);
+    }
+    .problem { left: 13.6px; width: 347.7px; }
+    .method { left: 368.3px; width: 457.3px; }
+    .results { left: 825.6px; width: 443.7px; }
+    .column-title {
+      position: absolute;
+      inset: 1px 5px auto 3px;
+      background: var(--section);
+      color: #000;
+      text-align: center;
+      font-size: 18.7px;
+      line-height: 36.3px;
+    }
+    .results .column-title { inset-inline: 5px 0; }
+    .block { position: absolute; }
+    h3 { color: var(--red); font-weight: 700; }
+    .problem .block { left: 7px; right: 7px; font-size: 15.5px; line-height: 23px; }
+    .problem h3 { font-size: 18.7px; line-height: 25px; }
+    .background { top: 44px; }
+    .difficulties { top: 214px; }
+    .problem .stage-table {
+      left: 0;
+      top: 337px;
+      width: 345.9px;
+      height: 131.5px;
+    }
+    .requirements { top: 477px; }
+    .requirements ul, .background ul { list-style: none; padding: 0; }
+    .requirements li, .background li { position: relative; padding-left: 19px; }
+    .requirements li::before, .background li::before {
+      content: "◆";
+      position: absolute;
+      left: 0;
+      top: 0;
+      font-size: 10px;
+    }
+    .requirements .subpoint::before { content: "➢"; font-size: 14px; }
+    .method .block { left: 13px; right: 6px; font-size: 14.7px; line-height: 21px; }
+    .method h3 { color: #af0010; font-size: 16px; line-height: 24px; }
+    .method .framework-heading { top: 44px; left: 15px; font-size: 18.7px; line-height: 25px; }
+    .method .framework-intro { top: 70px; right: 47px; line-height: 18px; }
+    .method .framework-image {
+      top: 110px;
+      left: 19px;
+      width: 416.5px;
+      height: 141.5px;
+      object-fit: contain;
+    }
+    .effect { top: 252px; }
+    .trace-description { top: 346px; }
+    .trace-description p { line-height: 18px; }
+    .method .proof-example { top: 468px; line-height: 18px; }
+    .method h3 + p { margin-top: 3px; }
+    .results h3 { font-size: 16px; line-height: 22px; }
+    .environment-heading { top: 42px; left: 16px; }
+    .environment { top: 70px; left: 16px; right: 10px; color: var(--table-text); font-size: 13.3px; line-height: 17.3px; }
+    .results-heading { top: 119px; left: 16px; right: 7px; color: #af0010; }
+    table { border-collapse: collapse; table-layout: fixed; }
+    .benchmark-table {
+      top: 151px;
+      left: 16px;
+      width: 411px;
+      color: var(--table-text);
+      font-size: 12.2px;
+      line-height: 14.4px;
+    }
+    .benchmark-table th, .benchmark-table td {
+      border: .65px solid #666;
+      padding: 2px 3px;
+      text-align: left;
+      vertical-align: middle;
+    }
+    .benchmark-table tbody tr:nth-child(odd) { background: #eff6f8; }
+    .benchmark-table tbody tr { height: 41px; }
+    .benchmark-table tbody tr:nth-child(2) { height: 69px; }
+    .acceptance-table {
+      top: 392px;
+      left: 31px;
+      width: 390.5px;
+      font-size: 10.7px;
+      line-height: 15px;
+    }
+    .acceptance-table th, .acceptance-table td {
+      padding: 2px 4px;
+      border: .8px solid #1d1d1a;
+      text-align: center;
+      vertical-align: middle;
+    }
+    .acceptance-table thead tr { height: 25px; }
+    .acceptance-table tbody tr { height: 40px; }
+    .acceptance-table th:nth-child(1) { background: #ffb2b2; }
+    .acceptance-table th:nth-child(2) { background: #c4d79b; }
+    .acceptance-table th:nth-child(3) { background: #b8cce4; }
+    .outcomes {
+      top: 505px;
+      left: 20px;
+      right: 10px;
+      font-size: 12px;
+      line-height: 16px;
+      color: #1d1d1a;
+    }
+    .outcomes .label { color: #990000; font-weight: 700; }
+    .outcomes .plan { margin-bottom: 4px; }
+    .outcomes ul { padding-inline-start: 0; }
+    .outcomes li + li { margin-top: 2px; }
+    @page { size: 1280px 720px; margin: 0; }
+    @media print {
+      :root { background: white; }
+      body { padding: 0; }
+      .page { width: 1280px; height: 720px; box-shadow: none; }
+      .slide { transform: none !important; print-color-adjust: exact; }
+    }
+  </style>
+</head>
+<body>
+  <main class="page">
+    <article class="slide" aria-labelledby="slide-title">
+      <h1 class="slide-title" id="slide-title" data-shape="611">难题：AscendNPU IR Interpreter：多方言多阶段IR解释验证</h1>
+
+      <section class="column problem" aria-labelledby="problem-title">
+        <h2 class="column-title" id="problem-title" data-shape="612">难题说明</h2>
+        <div class="block background" data-shape="619">
+          <h3>背景：</h3>
+          <ul>
+            <li>算子问题定位对易用性提出诉求，尤其CV类算子精度定位周期可能周级，希望有IR interpreter功能帮助快速定位定界；</li>
+            <li>功能调试希望减少对设备资源的依赖诉求。IR模拟器可方便开发调试，叠加AI辅助编程对于功能类需求可自闭环开发验证。</li>
+          </ul>
+        </div>
+        <div class="block difficulties" data-shape="618">
+          <h3>技术挑战：</h3>
+          <p>1、算子编译链条长、前后阶段抽象跨度大、PASS锁定难。</p>
+          <p>2、昇腾硬件RTC不支持解释执行，用CPU模拟NPU内存、指令、同步难。</p>
+        </div>
+        <img class="block stage-table" data-image="620" src="难题揭榜-编译阶段表.png" alt="编译阶段及各阶段的 CV 分核、SIMD/T VF 分离、片上内存和异步操作支持表">
+        <div class="block requirements" data-shape="621">
+          <h3>技术挑战：</h3>
+          <p>实现AscendNPU IR Interpreter</p>
+          <ul>
+            <li>支持AscendNPU IR多方言，可满足多阶段IR解释执行诉求：</li>
+            <li class="subpoint">任意阶段可直接CPU模拟执行</li>
+            <li class="subpoint">定位效率倍增：典型CV算子精度问题定位周期&lt;=8小时。</li>
+          </ul>
+        </div>
+      </section>
+
+      <section class="column method" aria-labelledby="method-title">
+        <h2 class="column-title" id="method-title" data-shape="615">方案</h2>
+        <h3 class="block framework-heading" data-shape="622">多阶段 IR 统一解释与验证框架</h3>
+        <p class="block framework-intro" data-shape="633">通过“<strong>统一执行框架 + 可配置硬件公理集”</strong>解耦方言语义与硬件并发模型，天然支持新方言与新架构平滑扩展。</p>
+        <img class="block framework-image" data-image="631" src="多阶段IR统一解释与验证框架-高清.png" alt="多阶段 IR 统一解释与验证框架图">
+        <div class="block effect" data-shape="632">
+          <h3>创新点 1｜基于 Effect Handler 的统一执行框架</h3>
+          <p>各阶段 IR 指令（如 HFusion 张量算子、HIVM 向量与搬运指令）在解释时统一抛出<strong>计算、访存、同步</strong>等 Effect，由共用 Handler 在 CPU 上离线处理，实现跨阶段复用，且无需昇腾设备依赖。</p>
+        </div>
+        <div class="block trace-description">
+          <h3 data-shape="623">创新点 2｜基于 Trace Semantics 的硬件建模与验证</h3>
+          <p data-shape="630">Trace Semantics 对解释器支持的 HFusion、HIVM 操作进行<strong>形式化建模</strong>，描述其发射、完成、访存和同步行为。模型以<strong>可配置公理规则集</strong>刻画昇腾硬件的<strong>多级片上存储、多管线流水、核内/核间同步</strong>。调度器依据偏序约束搜索可能出现<strong>数据竞争、同步死锁</strong>的轨迹，并输出错误路径及定位证据。</p>
+        </div>
+        <div class="block proof-example" data-shape="634">
+          <h3>示例｜公理建模与并发缺陷判定</h3>
+          <p><strong>公理约束：</strong>MTE2 的 load 完成后发出 set_flag 信号，V 管线须以配对 wait_flag 消费该信号，否则会违反偏序关系约束。</p>
+          <p><strong>数据竞争：</strong>对于地址重叠且含写操作的一对访存，若在两条满足公理的 Trace 中完成顺序相反（如 vexp 先于 load 读缓冲区），则判为数据竞争并输出定位证据。</p>
+          <p><strong>同步死锁：</strong>若存在未完成操作，但当前 Trace 无法按公理继续扩展任何合法事件（如 wait_flag 缺少配对的 set_flag），则判为死锁。</p>
+        </div>
+      </section>
+
+      <section class="column results" aria-labelledby="results-title">
+        <h2 class="column-title" id="results-title" data-shape="613">验证效果</h2>
+        <h3 class="block environment-heading" data-shape="624">验证环境</h3>
+        <div class="block environment" data-shape="625">
+          <p>Linux x86_64 CPU，发布目标为 Ubuntu 24.04。</p>
+          <p>离线可执行文件以禁网环境验证，运行无需昇腾设备。</p>
+        </div>
+        <h3 class="block results-heading" data-shape="626">验证结果：典型CV精度错误的定位证据可在秒级检出</h3>
+        <table class="block benchmark-table" data-table="627" aria-label="固定输入测试结果">
+          <colgroup><col style="width: 84.5px"><col></colgroup>
+          <tbody>
+            <tr><th scope="row">测试规模</th><td>共 170 份 IR，HFusion、HIVM 各 85 份。<br>其中 74 份存在缺陷，涵盖数据竞争、死锁和无效访存。</td></tr>
+            <tr><th scope="row">来源与覆盖</th><td>来源：业务 CV 案例及项目回归用例<br>覆盖 IR：HIVM 和 HFusion<br>算子：FlashAttention、稀疏 Attention 等<br>硬件优化：双缓冲、多缓冲轮转</td></tr>
+            <tr><th scope="row">缺陷检出</th><td>检出全部 74 份缺陷 IR。</td></tr>
+            <tr><th scope="row">取证耗时</th><td>单份取证 0.47–17.06 秒，中位数 0.97 秒</td></tr>
+          </tbody>
+        </table>
+        <table class="block acceptance-table" data-table="628" aria-label="技术诉求与验证结果">
+          <colgroup><col style="width: 163.5px"><col style="width: 158.7px"><col></colgroup>
+          <thead>
+            <tr><th scope="col">技术诉求</th><th scope="col">验证结果</th><th scope="col">是否达标</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>任意阶段可直接CPU模拟执行</td><td>业务团队选取HFusion、hivm，已通过验证</td><td>达标</td></tr>
+            <tr><td>定位效率倍增：典型CV算子精度问题定位周期&lt;=8小时。</td><td>工具取证耗时 0.47–17.06 秒</td><td>达标</td></tr>
+          </tbody>
+        </table>
+        <div class="block outcomes" data-shape="629">
+          <p class="plan"><strong class="label">合作计划：</strong>2026年12月拟在编译器与编译语言实验室立项。<br>
+            拟将离线 IR 验证接入 AscendNPU IR 的 CV 精度定位流程和 <strong>TLA 算子编译流程</strong>，对 <strong>Agent 生成算子的 IR</strong> 开展缺陷检测。</p>
+          <p class="label">落地成果：</p>
+          <ul>
+            <li>业务 CV 用例已覆盖 <strong>HFusion、HIVM</strong> 阶段的 IR。检出<strong>数据竞争</strong>时，报告冲突操作的 IR 位置，并提供<strong>两条可回放的调度轨迹</strong>，展示相反的完成顺序。</li>
+            <li>已提供离线解释器、回归用例和复现手册。<strong>TLA 的 HIVM/AVE 向量加法</strong>已在 CPU 上解释执行。</li>
+          </ul>
+        </div>
+      </section>
+    </article>
+  </main>
+  <script>
+    const page = document.querySelector('.page');
+    const slide = document.querySelector('.slide');
+    const fit = () => { slide.style.transform = `scale(${page.clientWidth / slide.offsetWidth})`; };
+    new ResizeObserver(fit).observe(page);
+    fit();
+  </script>
+</body>
+</html>
