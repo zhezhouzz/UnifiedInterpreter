@@ -542,6 +542,69 @@ let check_optional_heads () =
   check (AxiomMemory.size a g = 2) "optional state";
   verify_raw "optional-zero" a g
 
+let check_message_devices () =
+  let open IndexLaw in
+  let test n b exhaustive =
+    let a=law n b and width=IndexData.width n b in
+    let full = ref 0 and partial = ref 0 in
+    let samples = unique [0;1;IndexData.block n b - 1;IndexData.block n b;width-2;width-1] in
+    List.iter (fun delayed ->
+      let g=IndexMachine.build n b delayed in
+      check (len g.wires=n+(if delayed then 3 else 2)) "index wires";
+      check (len (Messages.formats g mode)=(if delayed then 1 else b)) "index mode codes";
+      check (len (Messages.formats g read)=(if delayed then n else IndexData.block n b))
+        "index reply codes";
+      let compare pi fuel x =
+        let expected=Raw.reference a pi fuel x [] in
+        equal_run "index/extracted" expected (Messages.launch g pi fuel x);
+        let native=Native.from_messages g pi fuel x in
+        equal_run "index/native" expected (progress "index" native);
+        snd native
+      in
+      List.iter (fun pi -> ignore (compare pi 8 ()))
+        [always_stop;first_enabled;use_last;force_outside;(fun () _ -> Block)];
+      for i=0 to 2*b-1 do
+        List.iter (fun x ->
+          let w=exit n b i x in
+          let t=sent i x in
+          let stats=compare script 3 t in
+          check (stats.parked=Bool.to_int delayed && stats.woken=0) "uncompleted read";
+          let wrong=finish_read ((IndexData.answer n b i x+1) mod n) in
+          let invalid=t@[wrong] in
+          ignore (compare script 4 invalid);
+          equal_run "index/reject" (Rejected wrong,t) (Messages.launch g script 4 invalid);
+          incr partial;
+          for k=0 to len w do
+            let ts=Stdlib.List.take k w @ (tick::Stdlib.List.drop k w) in
+            let stats=compare script 6 ts in
+            check (stats.parked=stats.woken && stats.resumed=4) "index resumption";
+            equal_run "index/complete" (Stopped,ts) (Messages.launch g script 6 ts);
+            incr full
+          done) samples
+      done;
+      if exhaustive then (
+        let verified=require (MessageCheck.verify a g) in
+        let histories=unique (Raw.histories a) in
+        check (TagBoundary.capacity a=width) "index tag capacity";
+        List.iter (fun t ->
+          let input=TagBoundary.record a [] t in
+          let policy=adapt recorded_service in
+          let expected=Stopped,t in
+          equal_run "index/extracted-rank" expected (Messages.launch verified policy (len t+1) input);
+          equal_run "index/native-rank" expected
+            (progress "index" (Native.from_messages verified policy (len t+1) input))) histories;
+        let invalid={g with control=(fun _ _ _ -> None)} in
+        check (MessageCheck.verify a invalid=None) "lost legal edge";
+        let invalid={g with control=(fun _ _ _ -> Some (0,0))} in
+        check (MessageCheck.verify a invalid=None) "extra edge";
+        let bad_reply m h e = Option.map (fun (s,_) -> s,width+1) (g.control m h e) in
+        check (MessageCheck.verify a {g with control=bad_reply}=None) "ill-typed reply")
+      ) [false;true];
+    Printf.printf "index n=%d b=%d full=%d partial=%d exhaustive=%b\n%!" n b !full !partial exhaustive
+  in
+  test 3 1 true;
+  test 3 2 false
+
 let () =
   check_schedule ();
   check_protocols ();
@@ -551,5 +614,6 @@ let () =
   check_frontier ();
   check_tags ();
   check_optional_heads ();
+  check_message_devices ();
   check_projection ();
   print_endline "All synthesis checks passed."

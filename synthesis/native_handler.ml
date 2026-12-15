@@ -97,7 +97,7 @@ let deliver_value stats d get e =
   | false, Pending (a,k), _ when a = o -> Option.map (fun resume -> resume ()) (k e.payload0)
   | false, _, _ -> None
 
-let execute_events deliver alphabet d initial test route p pi fuel state =
+let execute_events deliver alphabet d initial test p pi fuel state =
   let stats = { decisions = 0; probes = 0; resumed = 0; parked = 0; woken = 0 } in
   let threads = Hashtbl.create 4 in
   let get j =
@@ -124,8 +124,8 @@ let execute_events deliver alphabet d initial test route p pi fuel state =
       | Pick (e,s') ->
           match check e with
           | None -> output (Rejected e)
-          | Some m' ->
-              match deliver stats d get (route e) with
+          | Some (m',reply) ->
+              match deliver stats d get reply with
               | None -> output (Fault e)
               | Some f ->
                   Hashtbl.replace threads e.owner0.lane f;
@@ -133,23 +133,35 @@ let execute_events deliver alphabet d initial test route p pi fuel state =
   in
   loop fuel state initial []
 
+let route_event test route get m e =
+  Option.map (fun next -> next,route e) (test get m e)
+
 let launch g =
   let test get m =
     let args = List.map (fun x -> Bool.to_int (visible get x)) g.config.ports in
     g.decide (m @ args)
   in
-  execute_events deliver_event g.events (types g.config) g.initial_state test (route g.config)
+  execute_events deliver_event g.events (types g.config) g.initial_state
+    (route_event test (route g.config))
 
 let streaming a =
   let c = specialize_circuit a and d = static_types a in
   let test get m e =
     if e.finish || visible get (At e.owner0) then c.transition e m else None
   in
-  execute_events deliver_event a.alphabet d c.initial test Fun.id
+  execute_events deliver_event a.alphabet d c.initial (route_event test Fun.id)
 
 let from_axioms (g : AxiomRun.artifact) =
   let test get m =
     let args = List.map (fun x -> Bool.to_int (visible get x)) g.ports in
     g.inspect (m @ args)
   in
-  execute_events deliver_value g.events (AxiomRun.signature_of g) g.initial test Fun.id g.branches
+  execute_events deliver_value g.events (AxiomRun.signature_of g) g.initial
+    (route_event test Fun.id) g.branches
+
+let from_messages (g : Messages.device) =
+  let test get m e =
+    let bits = List.map (fun x -> Bool.to_int (visible get x)) g.wires in
+    Option.map (fun (next,reply) -> next,Messages.packet e reply) (g.control m bits e)
+  in
+  execute_events deliver_value g.letters g.api g.start test g.client

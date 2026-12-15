@@ -5,6 +5,7 @@ From UnifiedInterpreter.CoreLanguage.Synthesis Require Import TagGraph.
 From UnifiedInterpreter.CoreLanguage.Synthesis Require Import HeadGap.
 From UnifiedInterpreter.CoreLanguage.Synthesis Require Import RankedNetwork GuardedRead.
 From UnifiedInterpreter.CoreLanguage.Synthesis Require Import IndexWires.
+From UnifiedInterpreter.CoreLanguage.Synthesis Require Import Propose.
 
 Print Assumptions legal_snoc.
 Print Assumptions transition_iff.
@@ -219,6 +220,11 @@ Print Assumptions IndexSchedule.static_exact.
 Print Assumptions IndexWires.required.
 Print Assumptions IndexWires.witness.
 Print Assumptions IndexWires.frontier.
+Print Assumptions LocalGraph.closed.
+Print Assumptions LocalGraph.advance_in.
+Print Assumptions LocalGraph.size.
+Print Assumptions Propose.sound.
+Print Assumptions Propose.replay.
 Print Assumptions hidden_payload.
 Print Assumptions not_monotone.
 Print Assumptions minimum_value_channel.

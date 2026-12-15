@@ -141,6 +141,8 @@ CoreLanguage/Synthesis/IndexCost.v
 CoreLanguage/Synthesis/IndexLocal.v
 CoreLanguage/Synthesis/IndexSchedule.v
 CoreLanguage/Synthesis/IndexWires.v
+CoreLanguage/Synthesis/LocalGraph.v
+CoreLanguage/Synthesis/Propose.v
 CoreLanguage/Synthesis/Flags.v
 CoreLanguage/Synthesis/FIFO.v
 CoreLanguage/Synthesis/Network.v
