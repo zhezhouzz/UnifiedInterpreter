@@ -320,12 +320,105 @@ let check_semantic () =
   List.iter (fun n ->
     let a = Echo.spec n in
     let k,g = check_memory (Printf.sprintf "echo-%d" n) a Echo.source (all a) in
-    check (k=2 && (types g.config Echo.root).boundary = Split) "semantic separation") [3;4;8;16]
+    check (k=2 && (types g.config Echo.root).boundary = Split) "semantic separation") [3;4;8;16;32];
+  List.iter (fun n ->
+    let a = ZeroGate.law n and p = ZeroGate.client in
+    let k,_ = check_memory (Printf.sprintf "zero-%d" n) a p ZeroGate.ports_for_client in
+    check (k=3) "zero test partition";
+    if n <= 4 then begin
+      let r = cardinal a p (cheapest a p precise_cursor) in
+      check (r=2*n) "basis lower bound"
+    end) [2;3;4;8;16]
+
+let verify_raw label a (g : AxiomRun.artifact) =
+  let heads = AxiomRun.signature_of g in
+  let all = unique (Raw.histories a) in
+  let check_policy pi n s =
+    let expected = Raw.reference a pi n s [] in
+    equal_run label expected (AxiomRun.launch g pi n s);
+    let result,stats = Native.from_axioms g pi n s in
+    equal_run label expected (progress label (result,stats))
+  in
+  let probes = ref 0 in
+  List.iter (fun t ->
+    let fs = List.fold_left (fun fs e -> require (Feedback.commit heads fs e))
+      (Feedback.boot heads g.branches) t in
+    let m = AxiomMemory.memory g t in
+    check (AxiomRun.observe heads g.ports fs = Justification.view g t) "view mismatch";
+    let offered = List.filter (fun e -> Option.is_some (AxiomRun.test g m fs e)) g.events in
+    check (offered = Raw.menu a t) "incorrect raw menu";
+    check_policy script (len t+1) t;
+    List.iter (fun e ->
+      incr probes;
+      let w = t@[e] in
+      let wanted = if List.mem e offered then Some (AxiomMemory.memory g w) else None in
+      check (AxiomRun.test g m fs e = wanted) "incorrect memory transition";
+      check_policy script (len w+1) w) (reject_outside::a.alphabet)) all;
+  List.iter (fun pi -> check_policy pi (len a.alphabet+1) ())
+    [first_enabled;use_last;always_stop;force_outside];
+  check_policy first_enabled 0 ();
+  Printf.printf "raw %-17s prefixes=%d probes=%d states=%d ports=%d replies=%d\n%!"
+    label (len all) !probes (AxiomMemory.size a g) (ResourceSearch.footprint g)
+    (ResourceSearch.traffic a g)
+
+type read_phase = New | Reading | Value of int | Done
+
+let read_prefixes () =
+  let open ReadAfter in
+  let rec enumerate t phase written =
+    let plus e = t @ [e] in
+    let write = if written then [] else enumerate (plus publish) phase true in
+    let read = match phase with
+      | New -> enumerate (plus ask) Reading written
+      | Reading ->
+          let v = Bool.to_int written in
+          enumerate (plus (complete v)) (Value v) written
+      | Value v -> enumerate (plus (use_value v)) Done written
+      | Done -> []
+    in
+    t :: write @ read
+  in
+  enumerate [] New false
+
+let check_raw () =
+  let open ReadAfter in
+  let legal = read_prefixes () in
+  check (unique legal = unique (Raw.histories memory)) "read history oracle";
+  let basic = require (AxiomSynthesis.synthesis memory) in
+  verify_raw "read-registers" memory basic;
+  let pool = ResourceSearch.pool memory in
+  let k,g = require (Joint.minimize memory pool) in
+  check (AxiomMemory.size memory g = k) "joint bound";
+  verify_raw "read-minimal" memory g;
+  let d = AxiomRun.signature_of g in
+  check ((d r).boundary = Await && unique (ResourceSearch.tokens_at g r) = [0;1])
+    "read channel";
+  List.iter (fun (t,site) ->
+    let result,stats = Native.from_axioms g script (len t+1) t in
+    equal_run "native read" (Stopped,t) result;
+    check (stats.parked=1 && stats.woken=1) "read wakeup";
+    let front = List.rev (List.tl (List.rev t)) in
+    check (position (Feedback.body g.branches (Feedback.waiting d) front 0) = Some site)
+      "read did not select next request") [before,1;between,2;after,1];
+  let no = AxiomSynthesis.witnesses incompatible in
+  check (List.exists (function [],Some (Diagnostics.Ambiguous _) -> true | _ -> false) no)
+    "expected conflicting histories";
+  check (List.exists (function [o],Some (Diagnostics.BlockedCall _) -> o=r | _ -> false) no)
+    "expected premature issue";
+  check (AxiomSynthesis.synthesis incompatible = None &&
+         Joint.minimize incompatible (ResourceSearch.pool incompatible) = None)
+    "unimplementable law";
+  let budget n p v = ResourceSearch.{ memory_cap=n; port_cap=p; reply_cap=v } in
+  let compact = require (ResourceSearch.compile memory (budget k (len pool) 5)) in
+  verify_raw "read-budget" memory compact;
+  check (ResourceSearch.compile memory (budget k (len pool) 4) = None) "unreachable read budget";
+  check (ResourceSearch.compile memory (budget (k-1) (len pool) 5) = None) "insufficient memory"
 
 let () =
   check_schedule ();
   check_protocols ();
   check_separation ();
   check_semantic ();
+  check_raw ();
   check_projection ();
   print_endline "All synthesis checks passed."

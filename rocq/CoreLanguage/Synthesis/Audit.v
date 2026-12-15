@@ -1,4 +1,5 @@
 From UnifiedInterpreter.CoreLanguage.Synthesis Require Import Examples CoreProjection Separation Normalize.
+From UnifiedInterpreter.CoreLanguage.Synthesis Require Import ZeroGate ResourceSearch ReadAfter.
 
 Print Assumptions legal_snoc.
 Print Assumptions transition_iff.
@@ -63,6 +64,46 @@ Print Assumptions Timing.visible_exact.
 Print Assumptions Normalize.eliminate_routing.
 Print Assumptions Normalize.state_optimal.
 Print Assumptions Normalize.language_invariant.
+Print Assumptions ZeroGate.minimum_three.
+Print Assumptions ZeroGate.basis_bound.
+Print Assumptions ZeroGate.unbounded_gap.
+Print Assumptions Raw.histories_exact.
+Print Assumptions Raw.replay_exact.
+Print Assumptions Feedback.control_necessary.
+Print Assumptions Feedback.advance_exact.
+Print Assumptions Feedback.covers_iff.
+Print Assumptions LocalCode.branch_exact.
+Print Assumptions LocalCode.realizable.
+Print Assumptions Diagnostics.diagnosis_exact.
+Print Assumptions Diagnostics.witness.
+Print Assumptions Diagnostics.excludes.
+Print Assumptions AxiomAPI.replies_exact.
+Print Assumptions AxiomAPI.values_necessary.
+Print Assumptions AxiomAPI.implementable.
+Print Assumptions AxiomRun.installed.
+Print Assumptions AxiomRun.necessary.
+Print Assumptions AxiomSynthesis.choice_iff.
+Print Assumptions AxiomSynthesis.no_handler.
+Print Assumptions AxiomSynthesis.rejects_all.
+Print Assumptions AxiomSynthesis.from_axioms.
+Print Assumptions Justification.generated.
+Print Assumptions Justification.same_header.
+Print Assumptions AxiomMemory.necessary.
+Print Assumptions AxiomMemory.sufficient.
+Print Assumptions AxiomColors.clauses_exact.
+Print Assumptions AxiomColors.required.
+Print Assumptions AxiomColors.table_correct.
+Print Assumptions Joint.budget_exact.
+Print Assumptions Joint.optimal.
+Print Assumptions Joint.infeasible.
+Print Assumptions ResourceSearch.exact.
+Print Assumptions ResourceSearch.synthesis.
+Print Assumptions ReadAfter.legal_reads.
+Print Assumptions ReadAfter.read_signature.
+Print Assumptions ReadAfter.completion_forced.
+Print Assumptions ReadAfter.original_impossible.
+Print Assumptions ReadAfter.conflict.
+Print Assumptions ReadAfter.both_witnesses.
 Print Assumptions Echo.shape_exact.
 Print Assumptions Echo.separates.
 Print Assumptions Echo.hidden_bound.

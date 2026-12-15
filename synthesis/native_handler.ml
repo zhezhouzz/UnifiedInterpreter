@@ -13,6 +13,7 @@ type fiber =
   | Finished
   | Pending of slot * (int -> (unit -> fiber) option)
   | Parked_on of slot * (unit -> fiber)
+  | Waiting_value of slot * (int -> (unit -> fiber) option)
 
 type stats = {
   mutable decisions : int;
@@ -81,7 +82,22 @@ let deliver_event stats d get e =
               Parked_on (o,resume)) (k e.payload0)
   | false, _ -> None
 
-let execute_events alphabet d initial test route p pi fuel state =
+(* 回复依赖完成载荷时，仅在完成事件到达时恢复一次。 *)
+let deliver_value stats d get e =
+  let o = e.owner0 in
+  match e.finish, get o.lane, (d o).boundary with
+  | true, Waiting_value (w,k), Await when w = o ->
+      stats.woken <- stats.woken + 1;
+      Option.map (fun resume -> resume ()) (k e.payload0)
+  | true, _, Await -> None
+  | true, f, _ -> Some f
+  | false, Pending (a,k), Await when a = o ->
+      stats.parked <- stats.parked + 1;
+      Some (Waiting_value (o,k))
+  | false, Pending (a,k), _ when a = o -> Option.map (fun resume -> resume ()) (k e.payload0)
+  | false, _, _ -> None
+
+let execute_events deliver alphabet d initial test route p pi fuel state =
   let stats = { decisions = 0; probes = 0; resumed = 0; parked = 0; woken = 0 } in
   let threads = Hashtbl.create 4 in
   let get j =
@@ -109,7 +125,7 @@ let execute_events alphabet d initial test route p pi fuel state =
           match check e with
           | None -> output (Rejected e)
           | Some m' ->
-              match deliver_event stats d get (route e) with
+              match deliver stats d get (route e) with
               | None -> output (Fault e)
               | Some f ->
                   Hashtbl.replace threads e.owner0.lane f;
@@ -122,11 +138,18 @@ let launch g =
     let args = List.map (fun x -> Bool.to_int (visible get x)) g.config.ports in
     g.decide (m @ args)
   in
-  execute_events g.events (types g.config) g.initial_state test (route g.config)
+  execute_events deliver_event g.events (types g.config) g.initial_state test (route g.config)
 
 let streaming a =
   let c = specialize_circuit a and d = static_types a in
   let test get m e =
     if e.finish || visible get (At e.owner0) then c.transition e m else None
   in
-  execute_events a.alphabet d c.initial test Fun.id
+  execute_events deliver_event a.alphabet d c.initial test Fun.id
+
+let from_axioms (g : AxiomRun.artifact) =
+  let test get m =
+    let args = List.map (fun x -> Bool.to_int (visible get x)) g.ports in
+    g.inspect (m @ args)
+  in
+  execute_events deliver_value g.events (AxiomRun.signature_of g) g.initial test Fun.id g.branches

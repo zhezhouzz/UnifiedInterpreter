@@ -49,18 +49,18 @@ Proof.
   - apply (admitted_exact _ Hu). now rewrite <- He.
   - now apply (admitted_exact _ Ht).
 Qed.
-Theorem color_complete A p l k c ts xs :
-  bounded A p k c -> Coloring.closed A p l c ->
-  (forall t, In t ts -> denotes A p t) ->
-  (forall t, denotes A p t -> In t ts \/ find_color xs t = Some (c t)) ->
+Theorem generic_complete (ok : word -> Prop) k c rs ts xs :
+  (forall t, ok t -> c t < k) -> satisfies c rs ->
+  (forall d, (forall t, ok t -> c t = d t) -> satisfies d rs) ->
+  (forall t, In t ts -> ok t) ->
+  (forall t, ok t -> In t ts \/ find_color xs t = Some (c t)) ->
   extends c xs ->
-  exists result, color k (extract_constraints A p l) ts xs = Some result.
+  exists result, color k rs ts xs = Some result.
 Proof.
-  intros Hb Hc. revert xs. induction ts as [|t us IH]; intros xs Hv Hall Hxs; cbn [color].
-  - assert (E : forall t, denotes A p t -> c t = read xs t).
+  intros Hb Hc Hinput. revert xs. induction ts as [|t us IH]; intros xs Hv Hall Hxs; cbn [color].
+  - assert (E : forall t, ok t -> c t = read xs t).
     { intros u Hu. destruct (Hall _ Hu) as [[]|He]. unfold read. now rewrite He. }
-    rewrite (proj2 (check_iff _ _) (proj2 (Constraints.exact _ _ _ _)
-                      (@inputs_only A p l c (read xs) E Hc))).
+    rewrite (proj2 (check_iff _ _) (Hinput _ E)).
     eauto.
   - destruct (first_some _ _) as [ys|] eqn:F; [eauto|].
     assert (Hin : In (c t) (seq 0 k)).
@@ -68,14 +68,25 @@ Proof.
     pose proof (first_some_no _ _ F _ Hin) as find_none_color.
     pose proof (insert_extends t Hxs) as Hext.
     cbv beta zeta in find_none_color.
-    rewrite (extend_possible Hext (proj2 (Constraints.exact _ _ _ _) Hc)) in find_none_color.
-    assert (Hu : forall x, In x us -> denotes A p x) by (intros; apply Hv; now right).
-    assert (Hcover : forall x, denotes A p x -> In x us \/ find_color ((t,c t)::xs) x = Some (c x)).
+    rewrite (extend_possible Hext Hc) in find_none_color.
+    assert (Hu : forall x, In x us -> ok x) by (intros; apply Hv; now right).
+    assert (Hcover : forall x, ok x -> In x us \/ find_color ((t,c t)::xs) x = Some (c x)).
     { intros x Hx. cbn [find_color]. destruct (word_dec x t) as [->|Hne]; [now right|].
       destruct (Hall _ Hx) as [[H|H]|H]; intuition congruence. }
     destruct (IH _ Hu Hcover Hext) as [a Hres].
-    change (color k (extract_constraints A p l) us ((t,c t)::xs) = None) in find_none_color.
+    change (color k rs us ((t,c t)::xs) = None) in find_none_color.
     congruence.
+Qed.
+Theorem color_complete A p l k c ts xs :
+  bounded A p k c -> Coloring.closed A p l c ->
+  (forall t, In t ts -> denotes A p t) ->
+  (forall t, denotes A p t -> In t ts \/ find_color xs t = Some (c t)) ->
+  extends c xs ->
+  exists result, color k (extract_constraints A p l) ts xs = Some result.
+Proof.
+  intros Hb Hc. apply (@generic_complete (denotes A p) k c _ ts xs Hb).
+  - now apply Constraints.exact.
+  - intros d E. apply Constraints.exact. exact (@inputs_only A p l c d E Hc).
 Qed.
 Definition coloring A p l k :=
   if accepts_all A p l then color k (extract_constraints A p l) (domain A p) [] else None.
