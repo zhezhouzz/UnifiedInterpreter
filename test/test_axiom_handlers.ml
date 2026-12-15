@@ -255,6 +255,19 @@ let check_projection () =
   let nodes = List.map snd graph in
   let a = protocol nodes and p = network nodes in
   let (c,d),build_time = time (fun () -> specialize_circuit a, static_types a) in
+  let ranked = RankedNetwork.law nodes in
+  let g,compile_time = time (fun () -> require (Guarded.compile ranked)) in
+  check (g.ports = [] && g.events = a.alphabet) "guarded network interface";
+  let replay_guarded label pi fuel s expected =
+    let log menus state xs = menus := xs :: !menus; pi state xs in
+    let old = ref [] and extracted = ref [] and live = ref [] in
+    equal_run label expected (run d c (log old) fuel s c.initial (start d p));
+    equal_run label expected (AxiomRun.launch g (log extracted) fuel s);
+    let result,stats = Native.from_axioms g (log live) fuel s in
+    equal_run label expected (progress label (result,stats));
+    check (!old = !extracted && !old = !live) (label ^ " menu mismatch");
+    stats
+  in
   let native = Native.streaming a in
   let run_script = run d c script in
   let serial = require Projection.serialized_records and overlap = require Projection.overlapped_records in
@@ -266,6 +279,15 @@ let check_projection () =
     equal_run label (Stopped,t) (status,result);
     let raw,stats = native p script (len t + 1) t in
     equal_run label (Stopped,t) (progress label (raw,stats));
+    let guarded = replay_guarded label script (len t + 1) t (Stopped,t) in
+    check (guarded.woken = stats.woken) "different inferred wakeup count";
+    let prefix = List.take_while (fun e -> not (e.finish &&
+      (AxiomRun.signature_of g e.owner0).boundary = Await)) t in
+    let partial = replay_guarded label script (len prefix+1) prefix (Stopped,prefix) in
+    check (partial.parked > partial.woken) "expected an outstanding continuation";
+    Printf.printf "guarded316 %-11s rules=%d cells=%d waits=%d prefix=%d held=%d compile=%.4fs\n%!"
+      label (len ranked.laws) (len g.initial) guarded.woken (len prefix)
+      (partial.parked-partial.woken) compile_time;
     Printf.printf "issue316 %-13s nodes=%d events=%d rules=%d cells=%d waits=%d cpu=%.4fs build=%.4fs\n%!"
       label (len nodes) (len t) (len a.laws) (len c.initial) stats.woken secs build_time;
     t
@@ -276,7 +298,10 @@ let check_projection () =
   check (status = Blocked && len generated = 125) "incomplete automatic schedule";
   equal_run "Issue316 independent history" (Stopped,generated)
     (reference a p script 126 generated []);
+  ignore (replay_guarded "first" first_enabled 126 () (Blocked,generated));
+  ignore (replay_guarded "last" use_last 126 () (run d c use_last 126 () c.initial (start d p)));
   let e = List.find (fun e -> e.finish) t2 in
+  ignore (replay_guarded "premature completion" script 2 [e] (Rejected e,[]));
   equal_run "premature completion" (Rejected e,[]) (run d c script 2 [e] c.initial (start d p))
 
 let check_memory label a p ps =
@@ -388,6 +413,9 @@ let check_raw () =
   check (unique legal = unique (Raw.histories memory)) "read history oracle";
   let basic = require (AxiomSynthesis.synthesis memory) in
   verify_raw "read-registers" memory basic;
+  check (Guarded.compile memory = None) "expected inconclusive syntactic check";
+  let guarded = require (Guarded.compile GuardedRead.laws_read) in
+  verify_raw "read-guarded" memory guarded;
   let pool = ResourceSearch.pool memory in
   let k,g = require (Joint.minimize memory pool) in
   check (AxiomMemory.size memory g = k) "joint bound";

@@ -3,6 +3,7 @@ From UnifiedInterpreter.CoreLanguage.Synthesis Require Import ZeroGate ResourceS
 From UnifiedInterpreter.CoreLanguage.Synthesis Require Import FoldFrontier.
 From UnifiedInterpreter.CoreLanguage.Synthesis Require Import TagGraph.
 From UnifiedInterpreter.CoreLanguage.Synthesis Require Import HeadGap.
+From UnifiedInterpreter.CoreLanguage.Synthesis Require Import RankedNetwork GuardedRead.
 
 Print Assumptions legal_snoc.
 Print Assumptions transition_iff.
@@ -166,6 +167,28 @@ Print Assumptions network_handler.
 Print Assumptions Projection.preserves_identity.
 Print Assumptions Projection.projected_replay.
 Print Assumptions Projection.three_rounds.
+Print Assumptions StaticFeedback.safe.
+Print Assumptions StaticFeedback.at_most_one.
+Print Assumptions StaticFeedback.lock_safe.
+Print Assumptions StaticFeedback.equal_counts.
+Print Assumptions StaticFeedback.stable_while_waiting.
+Print Assumptions StaticFeedback.supported.
+Print Assumptions LocalGuard.read_exact.
+Print Assumptions LocalGuard.select_exact.
+Print Assumptions Guarded.body_exact.
+Print Assumptions Guarded.from_guards.
+Print Assumptions Guarded.success.
+Print Assumptions Guarded.exact.
+Print Assumptions GuardedRead.success.
+Print Assumptions GuardedRead.limitation.
+Print Assumptions GuardedRead.behavior.
+Print Assumptions GuardedRead.choices.
+Print Assumptions RankedNetwork.equivalent.
+Print Assumptions RankedNetwork.certified.
+Print Assumptions RankedNetwork.total.
+Print Assumptions RankedNetwork.replay.
+Print Assumptions RankedNetwork.same_policy.
+Print Assumptions RankedNetwork.projected.
 Print Assumptions hidden_payload.
 Print Assumptions not_monotone.
 Print Assumptions minimum_value_channel.

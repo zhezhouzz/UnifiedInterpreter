@@ -4,6 +4,7 @@ From UnifiedInterpreter.CoreLanguage.Synthesis Require Import ZeroGate ResourceS
 From UnifiedInterpreter.CoreLanguage.Synthesis Require Import FoldFrontier.
 From UnifiedInterpreter.CoreLanguage.Synthesis Require Import TagGraph.
 From UnifiedInterpreter.CoreLanguage.Synthesis Require Import HeadGap.
+From UnifiedInterpreter.CoreLanguage.Synthesis Require Import RankedNetwork GuardedRead.
 
 Extraction Language OCaml.
 Set Extraction Output Directory "Extraction".
@@ -30,6 +31,7 @@ Extraction "axiom_handlers.ml"
   TagBoundary.capacity TagBoundary.record TagBoundary.policy_for TagBoundary.scripted TagBoundary.key
   TagGraph.law TagGraph.clique TagGraph.mark
   HeadGap.law HeadGap.machine Unrestricted.compile ExtraHeads.free_keys
+  Guarded.compile GuardedRead.laws_read RankedNetwork.law
   ReadAfter.memory ReadAfter.before ReadAfter.between ReadAfter.after ReadAfter.incompatible
   ReadAfter.ask ReadAfter.complete ReadAfter.publish ReadAfter.r ReadAfter.use_value
   Echo.source Echo.root Echo.spec Echo.sent Tradeoff.design Tradeoff.solution

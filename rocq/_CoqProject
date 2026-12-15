@@ -133,6 +133,11 @@ CoreLanguage/Synthesis/Flags.v
 CoreLanguage/Synthesis/FIFO.v
 CoreLanguage/Synthesis/Network.v
 CoreLanguage/Synthesis/CoreProjection.v
+CoreLanguage/Synthesis/StaticFeedback.v
+CoreLanguage/Synthesis/LocalGuard.v
+CoreLanguage/Synthesis/Guarded.v
+CoreLanguage/Synthesis/RankedNetwork.v
+CoreLanguage/Synthesis/GuardedRead.v
 CoreLanguage/Synthesis/Examples.v
 CoreLanguage/Synthesis/Audit.v
 CoreLanguage/Synthesis/Extract.v
