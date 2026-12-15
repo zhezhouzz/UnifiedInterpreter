@@ -1,5 +1,5 @@
 From Stdlib Require Import Extraction ExtrOcamlBasic ExtrOcamlNatInt.
-From UnifiedInterpreter.CoreLanguage.Synthesis Require Import Examples CoreProjection.
+From UnifiedInterpreter.CoreLanguage.Synthesis Require Import Examples CoreProjection Separation.
 
 Extraction Language OCaml.
 Set Extraction Output Directory "Extraction".
@@ -9,6 +9,8 @@ Extraction "axiom_handlers.ml"
   execute replay first_enabled script reference run probe commit start
   basis static_api static_types specialize_circuit streaming
   opaque finished precise_cursor conforms optimal_for compile_for
+  cheapest cardinal economical states private_range head_range
+  Echo.source Echo.root Echo.spec Echo.sent Tradeoff.design Tradeoff.solution
   initial_choice direct plans build cost weighted best generate launch
   diagnose assemble entry sample offer outcomes drive adapt recorded
   width fanout certificate instruction

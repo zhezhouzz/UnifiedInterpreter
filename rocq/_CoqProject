@@ -86,9 +86,14 @@ CoreLanguage/Synthesis/Optimize.v
 CoreLanguage/Synthesis/Canonical.v
 CoreLanguage/Synthesis/Synthesis.v
 CoreLanguage/Synthesis/Observation.v
+CoreLanguage/Synthesis/Information.v
+CoreLanguage/Synthesis/Private.v
+CoreLanguage/Synthesis/Eager.v
 CoreLanguage/Synthesis/Schedule.v
 CoreLanguage/Synthesis/Structural.v
 CoreLanguage/Synthesis/Protocols.v
+CoreLanguage/Synthesis/Echo.v
+CoreLanguage/Synthesis/Separation.v
 CoreLanguage/Synthesis/Flags.v
 CoreLanguage/Synthesis/FIFO.v
 CoreLanguage/Synthesis/Network.v

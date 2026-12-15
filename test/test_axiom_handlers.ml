@@ -218,6 +218,38 @@ let check_protocols () =
     "reversed generations";
   check (fst (streaming snapshot_law snapshot_program script 7 crossing) = Stopped) "late write"
 
+let check_separation () =
+  List.iter (fun n ->
+    let a = Echo.spec n and p = Echo.source in
+    let xs = List.init n Fun.id in
+    let closed = build (initial_choice a p) and eager = Tradeoff.design n in
+    let post = len (private_range closed Echo.sent xs) in
+    let transferred = len (private_range eager Echo.sent xs) in
+    let heads = len (head_range eager p Echo.sent xs) in
+    check (post = n && transferred = 1 && heads = n) "separation cardinality";
+    check (len (states a p eager) = 2) "one-bit protocol";
+    check ((types closed Echo.root).boundary = Await) "eager call unnecessary for progress";
+    check (diagnose a p eager = None) "eager protocol rejected";
+    Printf.printf "echo n=%-3d await-after-call=%d split-after-call=%d heads=%d\n%!"
+      n post transferred heads) [1;2;3;4;8;16];
+  List.iter (fun n ->
+    let a = Echo.spec n and p = Echo.source in
+    let g,sec = time (fun () -> economical a p precise_cursor) in
+    let range = len (states a p g.config) in
+    check (range = 2 && (types g.config Echo.root).boundary = Split)
+      "cheapest implementation waits";
+    let ts = domain a p in
+    check (len ts = 1 + (3*n)) "echo length";
+    List.iter (fun t ->
+      compare_all "echo minimum" a p g script (len t + 1) t;
+      List.iter (fun e ->
+        let w = t@[e] in
+        let expected = reference a p script (len w + 1) w [] in
+        equal_run "echo extension" expected (launch g p script (len w + 1) w))
+        (reject_outside::a.alphabet)) ts;
+    Printf.printf "minimal n=%-3d prefixes=%d states=%d boundary=Split cpu=%.4fs\n%!"
+      n (len ts) range sec) [3;4]
+
 let check_projection () =
   let graph = require (Projection.checked_graph 3) in
   let nodes = List.map snd graph in
@@ -249,5 +281,6 @@ let check_projection () =
 let () =
   check_schedule ();
   check_protocols ();
+  check_separation ();
   check_projection ();
   print_endline "All synthesis checks passed."

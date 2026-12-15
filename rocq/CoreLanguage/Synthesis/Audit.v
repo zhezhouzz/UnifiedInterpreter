@@ -1,4 +1,4 @@
-From UnifiedInterpreter.CoreLanguage.Synthesis Require Import Examples CoreProjection.
+From UnifiedInterpreter.CoreLanguage.Synthesis Require Import Examples CoreProjection Separation.
 
 Print Assumptions legal_snoc.
 Print Assumptions transition_iff.
@@ -41,6 +41,16 @@ Print Assumptions observation_monotone.
 Print Assumptions strict_lower_bound.
 Print Assumptions strict_observation_gap.
 Print Assumptions anticipation_faithful.
+Print Assumptions product_bound.
+Print Assumptions reply_state_bound.
+Print Assumptions await_state_bound.
+Print Assumptions states_exact.
+Print Assumptions state_minimal.
+Print Assumptions Echo.shape_exact.
+Print Assumptions Echo.separates.
+Print Assumptions Echo.hidden_bound.
+Print Assumptions Tradeoff.split_tight.
+Print Assumptions Tradeoff.separation.
 Print Assumptions offer_exact.
 Print Assumptions width_minimal.
 Print Assumptions no_choice_needed.
