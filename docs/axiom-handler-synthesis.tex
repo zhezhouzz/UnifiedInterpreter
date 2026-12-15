@@ -1,0 +1,478 @@
+\documentclass[UTF8,a4paper,11pt,fontset=none]{ctexart}
+\usepackage[left=23mm,right=23mm,top=22mm,bottom=22mm,headheight=15pt,headsep=6mm,footskip=10mm]{geometry}
+\usepackage{amsmath,amssymb,booktabs,tabularx,array,xcolor,fancyhdr}
+\usepackage[only,llbracket,rrbracket]{stmaryrd}
+\usepackage[unicode,bookmarksnumbered,colorlinks]{hyperref}
+\setCJKmainfont{Noto Serif CJK SC}
+\setCJKsansfont{Noto Sans CJK SC}
+\setCJKmonofont{Noto Sans Mono CJK SC}
+\definecolor{ink}{HTML}{174562}
+\definecolor{shade}{HTML}{EDF5F7}
+\definecolor{muted}{HTML}{456472}
+\definecolor{accent}{HTML}{14645C}
+\hypersetup{linkcolor=ink,citecolor=ink,urlcolor=accent,
+ pdftitle={从迹公理综合效应处理器解释器},
+ pdfsubject={局部状态、请求接口、调度边界与 Rocq 证明},
+ pdflang={zh-CN},bookmarksopen=true,bookmarksopenlevel=1}
+\ctexset{
+ section={format=\raggedright\Large\sffamily\bfseries\color{ink},
+   beforeskip=0ex,afterskip=.7ex},
+ subsection={format=\raggedright\large\sffamily\bfseries,
+   beforeskip=1.1ex plus .2ex,afterskip=.45ex}}
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small\sffamily\color{muted}UnifiedInterpreter\quad 迹公理与效应处理器}
+\fancyhead[R]{\small\sffamily\color{muted}Rocq 研究记录\quad 7751880}
+\fancyfoot[C]{\small\thepage}
+\renewcommand{\headrulewidth}{.3pt}
+\fancypagestyle{opening}{\fancyhf{}\fancyfoot[C]{\small\thepage}\renewcommand{\headrulewidth}{0pt}}
+\setlength{\parskip}{.34em}
+\setlength{\parindent}{0pt}
+\setlength{\emergencystretch}{1em}
+\renewcommand{\arraystretch}{1.25}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcommand{\id}[1]{\texttt{\detokenize{#1}}}
+\newcommand{\term}[1]{\mathsf{#1}}
+\newcommand{\ev}[1]{\langle #1 \rangle}
+\newcommand{\lit}[2]{\href{#1}{#2}}
+\newcommand{\proofs}[1]{\par\smallskip{\small\raggedright\color{muted}\textbf{证明位置}\quad #1\par}}
+\newcommand{\fact}[1]{\par\smallskip\noindent\begingroup\setlength{\fboxsep}{7pt}%
+ \colorbox{shade}{\parbox{\dimexpr\linewidth-2\fboxsep\relax}{\color{ink}#1}}\endgroup\par\smallskip}
+\newcommand{\pg}[1]{\clearpage\section{#1}}
+\newcommand{\lang}{\mathcal L}
+\newcommand{\starts}{\mathsf{issue}}
+\newcommand{\doneev}{\mathsf{done}}
+\newcommand{\aw}{\mathsf{Await}}
+\newcommand{\spmode}{\mathsf{Split}}
+\newcommand{\asks}{\mathsf{Ask}}
+\newcommand{\menu}{\mathsf{menu}}
+\newcommand{\pos}{\mathsf{pos}}
+\newcommand{\hold}{\mathsf{held}}
+\newcommand{\recv}{\mathsf{recv}}
+\newcommand{\stopped}{\mathsf{Stopped}}
+\newcommand{\T}{\mathsf{true}}
+\raggedbottom
+\begin{document}
+\thispagestyle{opening}
+{\LARGE\sffamily\bfseries\color{ink}从迹公理综合效应处理器解释器\par}
+{\large 从局部可见的信息推导请求、私有状态和调度边界\par}
+{\small\color{muted}\id{codex/axiom-handlers}\quad 研究代码 \id{7751880}\quad 基线 \id{109636e}\par}
+\medskip
+\section{读取完成时，分支究竟知道什么？}
+分支 0 发起一次读取 $r$，分支 1 可以发布数值 1。读取完成时，若此前发生过发布，则读取结果为 1，否则为 0。读取结果 $v$ 决定分支 0 接下来请求哪个位置 $u_v$。字母表列出六种事件，公理规定完成值和后续请求的约束。输入没有给出要执行的分支代码。
+
+\begin{center}\small
+\begin{tabularx}{\linewidth}{@{}Yl@{}}
+\toprule
+合法执行 & 分支 0 下一次发起请求的位置\\
+\midrule
+$\starts(r,0),\ \doneev(r,0),\ \starts(u_0,0)$ & $u_0$\\
+$\starts(r,0),\ \term{publish},\ \doneev(r,1),\ \starts(u_1,0)$ & $u_1$\\
+$\starts(r,0),\ \doneev(r,0),\ \term{publish},\ \starts(u_0,0)$ & $u_0$\\
+\bottomrule
+\end{tabularx}
+\end{center}
+假设处理器在发起时就把载荷 0 返回给分支。前两行都会留下相同的本地回复序列 $[0]$。确定性分支随后只能选择同一个请求位置。全局控制器即使知道发布发生的时刻，也无法让同一个续延同时给出两个位置。将回复留到读取完成时，两个本地历史变为 $[0]$ 和 $[1]$，分支便能选择正确的位置。
+
+\fact{\textbf{Rocq 必要性定理}\quad 对这一组公理，任何按照事件原值回复且满足目标契约的解释器都必须在 $r$ 处等待完成，且其回复类型必须包含 0 和 1。综合器返回这个接口，并从两种回复生成对应的请求。}
+\subsection{提前停止为何是关键检验}
+执行 $\ev{\starts(r,0),\term{publish}}$ 时，读取仍在等待完成。此刻调度策略可以停止，也可以继续选择 $\doneev(r,1)$。两种行为都必须保留。通过提前预测返回值排除某条合法前缀，会在此处改变规范允许的调度决定。
+
+另加一个同分支的请求，要求它只能发生在发起和完成之间。等待会阻止这项请求，立即回复又使两个后续位置无法区分。综合器分别给出阻塞的合法边与要求冲突的两段局部历史，覆盖该规格全部允许的回复时机。
+\subsection{与原有解释器的关系}
+基线 \id{CoreLanguage/Derived/Handlers.v} 中的 \id{free_and_derived_equivalent} 以给定的 Core Language 程序和调度策略为输入，在执行预算至少为 1 且分支步数充足时，证明两种解释器输出相等。本研究把输入换成有限事件字母表和公理，研究程序的哪些部分能由这些输入确定。第 13 节给出两套实现之间已经验证的事件投影。
+\proofs{\id{ReadAfter.completion_forced}、\id{ReadAfter.original_impossible}、\id{ReadAfter.conflict}、\id{ReadAfter.both_witnesses}。新模块均位于 \id{rocq/CoreLanguage/Synthesis/}。}
+
+\pg{输入公理与目标契约}
+\subsection{有限事件词上的过去式公理}
+一个位置 $o=(j,i)$ 由分支编号 $j$ 和该分支中的动态位置 $i$ 组成。事件 $e=(o,f,v)$ 包含位置、阶段 $f\in\{0,1\}$ 与自然数载荷 $v$。阶段 0 表示发起，阶段 1 表示完成。规格 $A=(\Sigma,R)$ 给出有限的事件列表和一组规则 $(P,F)$。同一位置在同一阶段可以列出多种备选载荷。字母表顺序和重复项会影响调度器收到的列表。
+
+令 $t=u\,e\,w$ 表示在某个事件处切分全局迹。$t\in\lang(A)$ 要求每个事件属于字母表，$(o,f)$ 在整条迹中至多出现一次，每次完成之前都出现了同位置的发起，并且
+\[
+ \forall u,e,w.\ t=u\,e\,w \Longrightarrow
+ \forall (P,F)\in R.\ P(e)\Longrightarrow \llbracket F\rrbracket_u=\T .
+\]
+选择器可检查位置、分支、阶段、载荷及布尔组合。公式可使用等式、不等式、布尔运算、自然数加法与截断减法。所有历史查询只读取当前事件的严格前缀 $u$。
+
+\begin{center}\small
+\begin{tabularx}{\linewidth}{@{}lY@{}}
+\toprule
+历史查询 & 含义\\
+\midrule
+$\term{Count}(P)$ & $u$ 中满足 $P$ 的事件个数。\\
+$\term{Latest}(P,d)$ & 最后一个满足 $P$ 的事件的载荷，缺少匹配时返回默认值 $d$。\\
+$\term{Before}(P,q)$ & 取最后一个满足 $P$ 的事件之前的前缀，在该处计算 $q$。缺少匹配时返回 0。允许嵌套查询。\\
+\bottomrule
+\end{tabularx}
+\end{center}
+每项限制在前缀上封闭。由位置阶段唯一性可得 $|t|\leq|\Sigma|$。这个界适用于给定的每个有限输入，协议族参数可以任意增大。循环需要先实例化动态位置。未来义务、公平性、无限迹以及无界动态创建均超出这些定理的范围。
+
+\subsection{目标解释器可以知道什么}
+\textbf{分支}由 $\term{Halt}$ 和 $\term{Invoke}(i,k)$ 组成，续延 $k$ 按收到的自然数决定下一步。分支无法直接读取全局迹。\textbf{处理器}以私有状态、选定的请求头谓词和候选事件为输入，决定拒绝或返回后继私有状态。\textbf{调度策略}以自己的状态和有序候选列表为输入，可以停止、报告阻塞或指定事件。规范允许策略指定列表之外的事件，以检验拒绝行为。
+
+输入指定了位置归属、发起和完成的区分以及载荷。编译器决定每个位置的回复时机、回复类型、分支控制、处理器状态与所需观察。公开调度动作的种类由模型固定，第~\ref{sec:schedule}~节给出自动推导所需额外信息的界。
+\proofs{\id{Past.legal}、\id{legal_snoc}、\id{legal_bound}、\id{Raw.histories_exact}、\id{AxiomRun.artifact}、\id{AxiomRun.correct}。}
+
+\pg{从合法扩展推导局部控制与类型}
+对每个有完成事件的位置，选择在发起时回复的 $\spmode$ 或在完成时回复的 $\aw$。没有完成事件的位置立即回复，生成器将其标记为 $\term{Atomic}$。令 $D$ 为等待完成的位置集合，$f(e)$ 表示阶段，$o(e)$ 表示位置。定义
+\[
+ \term{feedback}_D(e)\ \Longleftrightarrow\
+ f(e)=\mathbf{1}_{o(e)\in D}.
+\]
+$\recv_D(t,j)$ 是从 $t$ 中按照时间顺序收集分支 $j$ 的反馈事件载荷所得的列表。$\hold_D(t,j)$ 记录该分支等待的位置。发起等待请求会挂起该分支，匹配的完成才释放它。较早发起的 $\spmode$ 请求可以在此期间完成，且不会恢复当前等待请求。
+
+\subsection{固定回复时机的充要条件}
+只考虑合法边 $(t,e)$，即 $t\,e\in\lang(A)$。全部发起和等待请求的完成都要求当前分支处于指定位置。以 $j$ 表示 $e$ 的分支，沿每条有此要求的边记录
+\[
+    (j,\recv_D(t,j)) \longmapsto i(e).
+\]
+\textbf{条件一，挂起约束。} 每条发起边都要求该分支没有挂起请求。等待请求完成时，挂起的位置必须与完成事件匹配。
+
+\textbf{条件二，局部可判定性。} 表中每个键至多对应一个位置。两个全局过去可以完全不同，只要给同一个分支留下了相同的回复序列，所要求的下一位置就必须相同。
+
+\fact{\textbf{可实现性定理}\quad 对固定的合法 $D$，存在满足全策略行为等价的目标程序和处理器，当且仅当上述两个条件都成立。枚举所有允许的 $D$ 后，综合器返回空结果当且仅当目标模型内没有正确实现。}
+必要性来自脚本能够到达每条合法边和确定性续延。充分性按表递归生成每个分支，缺少表项时终止。历史长度界保证展开深度足够。违反条件一时输出一条合法边，违反条件二时输出两条局部输入相同、所需位置不同的合法边。
+
+\subsection{回复类型由合法反馈产生}
+令 $V_D(o)$ 为所有合法反馈边在位置 $o$ 出现的不同载荷。空集生成空类型，单例生成 \id{unit} 并静态解码成常量，多个值生成带成员证明的有限类型。$\asks(o)$ 的结果类型由位置索引。编译器把 $\term{Invoke}$ 翻译为自由单子中的 $\term{Trigger}$，续延解码回复后恢复相应分支。对相同 $D$，任何正确实现的回复类型都必须覆盖 $V_D(o)$。这项下界使用按原值解码的接口契约。
+\proofs{\id{LocalCode.realizable}、\id{Diagnostics.diagnosis_exact}、\id{AxiomAPI.replies_exact}、\id{AxiomAPI.values_necessary}、\id{AxiomSynthesis.choice_iff}、\id{no_handler}、\id{rejects_all}。}
+
+\pg{处理器怎样丢弃全局历史}
+\subsection{将每个查询变为局部更新}
+先把阶段唯一性和完成配对翻译成历史公式，再收集所有要求中的查询，递归加入每个 $\term{Before}$ 的子查询，并消除重复。每个查询占用一个自然数寄存器。令 $m_t[q]$ 表示处理器状态中查询 $q$ 的内容。新事件 $e$ 到来时，若 $P(e)$ 成立，相应寄存器执行以下更新，否则保留旧值。
+\[
+ \begin{aligned}
+ m_{te}[\term{Count}(P)] &= 1+m_t[\term{Count}(P)],\\
+ m_{te}[\term{Latest}(P,d)] &= v(e),\\
+ m_{te}[\term{Before}(P,q)] &= m_t[q].
+ \end{aligned}
+\]
+最后一行必须读取更新前的 $q$。例如，若某个信号需要等待所有在它发起前已经发起的生产者，信号发起以后的新增工作不能修改已经保存的快照。即使父子查询同时匹配当前事件，快照仍然取自严格过去。
+
+对事件前缀作归纳可得 $m_t[q]=\llbracket q\rrbracket_t$。由此得到每次试探的充要条件。允许的事件给出 $m_{te}$，被拒绝的事件不改变状态。试探所有候选时共享相同的旧状态，只有调度器选定事件后才提交更新并恢复相应的分支。
+
+\subsection{主定理量化所有调度策略}
+设 $\term{synthesis}(A)=\term{Some}(g)$，令 $X$ 为任意策略状态类型，$\pi$ 为该类型上的策略，$b$ 为执行步数上限，$s$ 为初始策略状态。
+\[
+ \forall X,\pi,b,s.\quad
+ \term{launch}(g,\pi,b,s)=\term{reference}(A,\pi,b,s,\epsilon).
+\]
+等号两侧的结果包括输出迹和终止原因。证明维护三个不变量，分别为寄存器对应历史查询、挂起标记对应未完成的等待请求、每个分支对应其本地回复序列。候选列表按字母表顺序逐项相等，策略因而得出相同决定。合法选择保持不变量，非法选择返回相同的被拒事件。步数耗尽、主动停止和阻塞也逐一相等。
+
+\fact{\textbf{全部合法前缀均可重放}\quad 对任意有限词 $t$，以 $t$ 自身为脚本、$|t|+1$ 为步数上限，结果恰为 $(\stopped,t)$ 当且仅当 $t\in\lang(A)$。最后多出的一次策略调用用于表达主动停止。}
+终止原因中的阻塞可以由策略直接请求。这个定理不推出程序必然完成，也不保证每条合法前缀都有完整执行作为扩展。
+\proofs{\id{Registers.transition_exact}、\id{transition_iff}、\id{Feedback.commit_aligned}、\id{AxiomRun.run_exact}、\id{AxiomSynthesis.from_axioms}。}
+
+\pg{什么信息必须留在中央处理器？}
+前面的寄存器构造为每个查询保留一个单元。即使分支下一步已经明确表明某个条件成立，寄存器仍可能重复保存这项信息。为了判定这些记忆是否必要，允许处理器通过一组只读端口 $P$ 查看请求头。
+
+\begin{center}\small
+\begin{tabularx}{\linewidth}{@{}lY@{}}
+\toprule
+端口 & 返回 1 的条件\\
+\midrule
+$\term{Busy}(j)$ & 分支 $j$ 有可见请求。已经挂起和已经终止都返回 0。\\
+$\term{At}(j,i)$ & 分支 $j$ 的可见请求恰好位于 $i$。端口无法读取续延。\\
+\bottomrule
+\end{tabularx}
+\end{center}
+原值回复的预算搜索只使用字母表中出现的分支和位置所对应的端口。令 $h_P(t)$ 是这些谓词在执行 $t$ 后的值。给每条合法前缀分配编号 $c(t)\in\{0,\ldots,m-1\}$，空前缀的编号作为初始私有状态。若两条历史的私有状态与请求头信号均相同，则它们给处理器的输入相同。对应的约束是
+\[
+\begin{aligned}
+ &c(t)=c(u)\ \land\ h_P(t)=h_P(u)\\
+ &\quad\Longrightarrow\ \menu(t)=\menu(u)\
+ \land\ \forall e\in\menu(t).\ c(te)=c(ue).
+\end{aligned}
+\]
+\fact{\textbf{从等价约束生成处理器}\quad 对确定的分支行为，上式既必要又充分。把 $(c(t),h_P(t))$ 作为行键，把所有允许的事件及其后继编号作为行内容。同一键只保留一行。表外事件被拒绝。执行只需要当前编号、端口值和静态表。}
+这里后继状态相同的要求只作用于相同输入。一个编号可与多种端口值一起使用。代价 $m$ 衡量可达私有状态数，端口数量按不同谓词计算，回复代价取各位置回复类型基数之和。三项代价均未计入静态表大小、局部代码大小与调度策略自身的空间。
+
+\subsection{额外请求是否可以作为记忆}
+若要求每个可达的局部请求都在某条具有相同本地回复历史的合法边上有依据，所有正确分支在此历史上的位置都相同。综合器可直接使用第 3 节的程序，枚举回复时机、端口子集与状态编号。在三个预算内找到实现的充要条件已经在 Rocq 中证明。
+
+去掉请求依据限制后，某些永远不会获准执行的位置也能为处理器提供信息。对每个缺少要求的局部历史，可以选择终止、暴露某个被观察的位置，或使用一个统一代表表示所有未被观察的位置。它们在可用端口上的效果覆盖了任意额外请求。这给出第二个完备判定过程。两个过程均保留原值回复。
+\proofs{\id{AxiomColors.required}、\id{table_correct}、\id{Justification.same_header}、\id{ResourceSearch.exact}、\id{ExtraHeads.represent}、\id{Unrestricted.exact}。}
+
+\pg{完成值相同的两次发起，是否需要两种回复？}
+\subsection{一组可以求出精确代价的公理}
+令 $n>0$。初始请求的发起值 $x$ 取自 $0,\ldots,2n-1$，唯一允许的完成值为 $v=x\bmod n$。完成后只允许发起子请求 $u_v$，它的载荷固定为 0。全部前缀合法。从公理可直接辨认 $2n+2$ 种需要不同许可集合的阶段，即初始、等待某个 $v$、可以使用某个 $v$、终止。
+
+以 $m,p,r$ 表示私有状态数、端口数、各位置回复类型基数之和的上限。要求按原值解码且每个请求在该局部历史上都有依据。Rocq 给出了预算可行的充要条件。两行分别对应立即回复和等待完成，任一行成立即可。
+\[
+\begin{aligned}
+ \spmode\quad &m\geq 2\max(n-p,0)+2, &&r\geq 3n,\\
+ \aw\quad &m\geq\begin{cases}2n+2&p=0,\\n+1&p>0,\end{cases}
+ &&r\geq 2n.
+\end{aligned}
+\]
+立即回复时，一个子请求端口能够同时辨认等待 $v$ 和使用 $v$ 的两个阶段。处理器仍需分清完成前后。等待完成时，挂起的分支与终止的分支都没有可见请求，所有 $n$ 个等待阶段和终止阶段必须拥有不同编号。
+\begin{center}\small
+\begin{tabularx}{\linewidth}{@{}Yrrr@{}}
+\toprule
+$n=8$ 的构造 & 私有状态 & 端口 & 回复基数之和\\
+\midrule
+立即回复，观察全部子请求 & 2 & 8 & 24\\
+等待完成，观察分支是否有请求 & 9 & 1 & 16\\
+等待完成，无观察端口 & 18 & 0 & 16\\
+\bottomrule
+\end{tabularx}
+\end{center}
+允许处理器自行编码时，发起时返回 $x\bmod n$ 就能决定子请求，对外仍然发出载荷为 $x$ 的原事件。对任意 $n>1$，预算 $(m,p,r)=(2,n,2n)$ 在原值且要求依据的契约下不可行，编码回复则可以满足全部三项预算。
+
+\subsection{额外请求可以使私有状态相差任意大的倍数}
+给协议增加约束，仅当 $x\geq n$ 时才能使用子请求。每个子位置仍然能在某条合法迹上执行。对较小的 $x$，允许提前显示一个永远不会获准执行的子请求，就能让处理器从端口读出 $v$。当 $n>4$，允许这类请求的实现只需至多 4 个私有状态、$n$ 个端口及 $3n$ 个回复符号。有依据的实现至少需要 $n$ 个私有状态，即使允许全部端口也成立。两种实现对外发出的合法事件完全相同。
+\proofs{\id{FoldLaw.shape_exact}、\id{FoldFrontier.frontier}、\id{FoldFrontier.switch}、\id{FoldCompression.eliminates_gap}、\id{HeadGap.gap}。}
+
+\pg{允许处理器自行编码回复}
+\subsection{原始事件、分支回复与控制状态}
+令 $q$ 是当前私有状态，$h$ 为所选端口的值，$e$ 为调度器指定的原始事件。扩展后的处理器返回
+\[
+    \delta(q,h,e)\in \{\term{reject}\}\cup (Q\times\mathbb N).
+\]
+若成功，处理器进入 $q'$，将原始事件 $e$ 追加到输出。仅当 $e$ 是该位置的反馈阶段时，分支才收到数字 $z$。它无需恢复事件载荷。调度器接收的候选列表仍然保留原顺序和重复项。发送给分支的符号、调度器用于选择事件的编号以及最终报告的事件是三个不同对象。
+
+\subsection{怎样从公理与预算求出实现}
+给定每个分支可用的局部状态数、每个位置允许的回复数、私有状态数、端口数和调度标签数，程序从全部合法前缀和扩展构造有限约束。各分支用有向无环图表示。编号 0 表示终止，正编号对应请求节点。节点给出请求位置和按回复编号索引的后继。每次真正收到反馈时，后继编号严格减小。多个分支路径可以使用同一个子计算。
+
+对每个合法前缀，求解器同时选择私有状态和各分支的局部编号。在同一局部编号上必须给出同一请求位置。同一编号与回复决定同一后继。同一私有状态和端口观察决定相同的许可集合，也决定同一事件的状态更新与回复。程序还会检查能否将一个独立事件插入其他分支每条前缀的任意位置。若整个语言恰好具有这种结构，可以为该事件分配一个可见端口，求解其余部分，再生成组合的控制表。
+
+\fact{\textbf{可执行的证书检查}\quad 输入只包含公理、预算和候选的时机、观察端口、分支图与控制表。Rocq 重新构造请求类型、局部程序和处理器，检查所有合法前缀的可达性，以及每个候选事件的许可、拒绝和分支恢复。检查通过推出全策略等价和预算满足，并支持按调度动作与局部编号重放所有合法前缀。}
+检查器在全部合法前缀上重建当前节点与挂起位置的组合，统计不同的可达组合。不可达的终止或挂起状态不会产生代价。不同编号仍可代表相同的续延，故计数为语义状态数的上界。通用求解器给出空结果时，只能断定搜索未找到候选。检查器的正确性证明允许候选由任何算法提供。
+\proofs{\id{Messages.necessary}、\id{sufficient}、\id{MessageCheck.check_spec}、\id{ReachableGraph.size}、\id{Propose.sound}、\id{Propose.replay}。}
+
+\pg{从坐标读取公理推导信息下界}
+\subsection{一个具有并发交错的协议族}
+取 $n>2$ 和 $b>0$。主分支先选择模式 $i\in\{0,\ldots,2b-1\}$，再发起一次读取。读取事件携带向量 $x$，其中 $2b$ 个坐标分别取自 $\{0,\ldots,n-1\}$。完成时只允许返回第 $i$ 个坐标 $x_i$。随后分支发起子请求 $u_{x_i}$。另一个分支只有一个事件 $\term{tick}$，可以插入主分支的任意间隙。任何一步后都可停止，包含发起读取后尚未完成的情形。
+
+实现中用一个自然数表示整个向量，前后两组各有 $b$ 个坐标。公理按主分支的事件数量控制阶段，用最近一次模式和读取载荷约束完成结果，再用完成载荷决定子请求。对每个有限实例，字母表包含所有 $n^{2b}$ 个向量。公理展开的规模必须计入算法的输入成本。
+
+\subsection{延迟回复为什么受制于中央记忆}
+若读取选择等待完成，则发起后主分支的请求头不可见。考虑独立事件还未执行的前缀。另一个分支的请求头不随向量变化，故全部观察端口都无法提供所需的坐标值。此时应当许可的完成事件有 $n$ 种可能，处理器至少需要 $n$ 个私有状态。因此，私有状态上限为 2 时，读取必须立即回复。
+
+\subsection{立即回复需要传递多少信息}
+选择模式后，每条历史的主分支都必须请求读取。考虑独立事件还未执行的历史，此时处理器的端口观察相同。设能到达的私有状态为 $s_1,\ldots,s_a$，$a\leq m$。给定向量 $x$，把处理器在各状态下对该读取事件的回复并列写成一个序列
+\[
+     C(x)=(z(s_1,x),\ldots,z(s_a,x)).
+\]
+如果 $C(x)=C(y)$，则对任意模式 $i$，选择模式后保留的局部续延收到相同回复。读取完成时没有第二次反馈，所以下一个请求头在两条执行中相同。它必须分别等于 $u_{x_i}$ 和 $u_{y_i}$。所有坐标都相等，推出 $x=y$。
+
+\fact{\textbf{对任意正确实现的限制}\quad 若读取立即回复，允许的回复种类为 $r$，则 $n^{2b}\leq r^m$。该证明允许任意私有状态编号、任意数量的请求头端口以及不一定能执行的额外请求。}
+这一计数与非对称通信复杂度中的 INDEX 问题相关。这里必须先由调度和恢复语义证明，回复前可见的请求头一致，而且恢复后无法再从完成事件取得缺失的坐标。
+\proofs{\id{IndexLaw.snoc}、\id{IndexData.separates}、\id{IndexLower.before_view}、\id{early_head}、\id{compressed}、\id{late}。}
+
+\pg{坐标读取的六项实现预算与调度标签}
+令 $m$ 为私有状态上限，$u$ 和 $r$ 分别为模式与读取回复的种类上限，$\ell$ 与 $p$ 为主分支与独立分支的可达局部状态上限，$w$ 为不同观察端口上限。$k$ 表示在固定公开动作之外，调度器能提供多少种额外标签。
+
+\fact{\textbf{联合可实现性定理}\quad 若 $n>2$、$b>0$ 且 $m\leq2$，存在同时满足六项实现预算的正确解释器且调度标签充足，当且仅当
+\[
+\begin{gathered}
+ m=2,\qquad u\geq b,\qquad r\geq n^b,\qquad \ell\geq n+b+2,\\
+ p\geq2,\qquad w\geq n+2,\qquad k\geq n^{2b}.
+\end{gathered}
+\]
+本结论允许自行编码的回复和额外请求头。读取时机由约束决定。调度标签条件由规格单独决定。}
+
+\subsection{为什么至少需要这些局部状态}
+两个不同的模式必有某个输入向量能区分其结果。选择模式后，私有状态和局部读取续延这对信息必须区分全部 $2b$ 个模式。仅有两个私有状态，故至少需要 $b$ 种读取续延，模式回复也至少需要 $b$ 种。此外，初始请求与 $n$ 个子请求都具有不同的位置。还需要一个可达局部状态。假设全部局部状态都能够承担某条合法发起边，立即反馈可以转向严格更小的自由单子子计算，等待则可以到达不可见状态。对有限计算作归纳，假设导致矛盾。这一步允许终点仍然显示额外请求头。
+
+\subsection{为什么观察端口也有下界}
+固定独立分支还没有执行的历史。初始、选定模式、等待 $n$ 种完成值、可使用 $n$ 种结果和终点给出 $2n+3$ 个不同菜单。主分支只有一个请求头，$w_0$ 个端口至多产生 $w_0+1$ 种观察。一般地，若全部历史仅在同一分支上推进，那么两两不同的菜单数至多为 $m(w_0+1)$。代入得到 $w_0\geq n+1$。若无法观察独立分支，则读取完成前、完成后、完成前又执行了独立事件这三种菜单具有相同观察，两个私有状态无法区分，故还需一个端口。
+
+\subsection{一个共同达到界限的构造}
+将坐标分成两组。处理器保存组号，向分支返回组内偏移。读取时发送选定的半个向量，续延取出对应数字并请求相应子位置。观察该位置就能恢复数值，私有状态在完成前后分别为 0 和 1。分支可以提前显示子请求，公理仍然只允许在完成后执行它。
+\proofs{\id{IndexLocal.last_local}、\id{IndexLocal.simultaneous}、\id{HeadCapacity.bound}、\id{IndexWires.frontier}、\id{IndexSchedule.static_exact}。}
+
+\pg{任意有限查询表怎样决定局部状态？}
+\label{sec:table}
+取非空的 $R\times C$ 矩阵 $F$，表项为小于 $O$ 的自然数。将坐标读取公理中的 $x_i$ 换成表项 $F(i,x)$，主分支因此允许以下序列及其所有前缀。另一个分支仍可插入一次 $\term{tick}$。
+\[
+  \term{select}(i),\quad\term{ask}(x),\quad
+  \term{finishRead}(F(i,x)),\quad\term{use}(F(i,x)).
+\]
+令 $d=|\operatorname{im}F|$ 为实际出现的结果数。声明 $O=6$，但若只用到了 1 和 4，则 $d=2$。沿用第 9 节的预算符号，本节允许任意观察端口。令 $[s]=\{0,\ldots,s-1\}$，自然数减法在 0 处截断。
+
+\fact{\textbf{查询表可实现性}\quad 读取立即回复时，存在符合预算的实现且标签足够，当且仅当 $m\geq2$、$p\geq2$、$k\geq\max(R,C)$，且存在以下有限编码，
+\[
+ \begin{gathered}
+ c=\min(u,\ell-(d+2)),\qquad h:[R]\to[m],\qquad a:[R]\to[c],\\
+ z:[m]\times[C]\to[r],\qquad D:[c]\times[r]\to\mathbb N,\\
+ \forall i<R,\ x<C.\qquad D(a(i),z(h(i),x))=F(i,x).
+ \end{gathered}
+\]
+当 $m<d$ 时，任何正确实现都必须立即回复读取请求，因而上述条件也判定允许自由选择回复时机的情形。}
+
+\subsection{如何从一个任意的正确处理器提取编码}
+执行 $\term{select}(i)$ 后，处理器保留私有状态 $h(i)$。所有分支的可见请求头均与 $i$ 无关，故处理器对读取的回复可以写成 $z(h(i),x)$。接下来对每个读取续延逐个尝试接口允许的回复，记录其后出现的子请求位置。对不产生子请求的试探结果填入 0。这些位置构成一个向量。两个向量相同时赋予同一编号 $a(i)$，$D$ 用回复编号查出向量中的元素。任何可达的正确读取均已被这些试探覆盖。
+
+设有 $s$ 种向量。初始局部状态固定，同一个模式回复产生同一个续延，故 $s\leq u$。每种向量需要一个局部状态。此外有初始状态、$d$ 种子请求状态和至少一个无法承担任何合法发起边的可达状态，故 $s+d+2\leq\ell$。比较有限向量即可完成计数，无需假设能够判定两个任意函数相等。
+
+等待完成时，取每种结果的一条读取前缀。各条前缀的可见请求头相同，合法完成事件各不相同，私有状态至少有 $d$ 种。立即回复时，完成前后可见请求头相同，许可集合不同，私有状态至少有两种。
+\proofs{\id{TableFactor.late}、\id{factorization}、\id{local_cost}、\id{necessary}、\id{TableBounds.frontier}、\id{TableAxioms.any_timing}。}
+
+\pg{从公理恢复查询表并生成解释器}
+\subsection{输入只有有序字母表、规则和预算}
+\id{TableAxioms.recognize} 统计模式、读取和完成事件的种类。对每对 $(i,x)$，在前缀 $\ev{\term{select}(i),\term{ask}(x)}$ 的合法候选中寻找完成事件，取其载荷作为表项。随后检查矩阵范围，按模板重新生成字母表和全部规则，逐项比较两份语法树。识别成功当且仅当输入是某张非空合法表的规范写法。等价公式的不同书写顺序也可能导致识别失败。调用者可单独检查识别结果，区分模板不匹配与预算不足。
+
+\subsection{怎样搜索并恢复四个函数}
+枚举 $m^R$ 个状态向量 $h$ 和 $c^R$ 个续延编号向量 $a$。固定二者以后，一种读取回复对应一个长度为 $c$ 的向量 $y$，其第 $j$ 项给出局部续延 $j$ 收到此回复时选择的子位置编号。对每个 $(q,x)$，需要选择满足以下条件的向量，
+\[
+        \forall i<R.\qquad h(i)=q\ \Longrightarrow\ y[a(i)]=F(i,x).
+\]
+从 $O^c$ 个向量中选择至多 $r$ 个，覆盖全部 $mC$ 个条件。算法取首个尚未覆盖的条件，枚举能满足它的向量，删除此向量同时满足的条件，递归减少回复预算。任意可行解必须包含某个向量满足首个条件，故搜索完备。解码表中无需使用的值可取 0。选中向量的编号给出 $z$，向量内容给出 $D$。算法最坏需要指数时间。
+
+\subsection{一个可以手工核验的例子}
+\[
+ F=\begin{pmatrix}
+ 0&0&1&1&2\\1&1&2&2&0\\0&2&0&2&1\\1&0&1&0&2
+ \end{pmatrix},\qquad
+ h=(0,0,1,1),\qquad a=(0,1,0,1).
+\]
+取 $z(q,x)=F(2q,x)$，$D(j,s)=(j+s)\bmod3$。按从 0 开始的编号选择 $i=3$ 和 $x=1$。处理器保存 1 并向分支发送 1，读取时回复 2，分支解码得到 0。此时子请求已经可见，主分支只允许执行完成事件。完成后才允许执行子请求。独立事件可以在任意间隙执行。
+
+\fact{\textbf{反向构造}\quad 模式和读取接口分别提供 $c$ 和 $r$ 个符号。解释器观察读取位置、$d$ 个可达子位置和独立分支是否就绪，共 $d+2$ 个端口。这是一般查询表的充分上界。生成的解释器满足全部策略等价，公开动作与固定标签组成的脚本恰能重放全部合法前缀。}
+\proofs{\id{TableAxioms.syntax}、\id{sound}、\id{replay}、\id{exact}、\id{TableCover.complete}、\id{TableSearch.exact}、\id{TableMachine.correct_device}、\id{TableBounds.upper}。}
+
+\pg{调度器需要知道多少信息？}
+\label{sec:schedule}
+把发起事件公开为 $\term{BeginAt}(j)$，只给出分支编号。把完成事件公开为 $\term{Complete}(o)$，给出被完成的位置。记这个固定投影为 $P$。同一前缀 $t$ 后，多个合法事件可能具有同一个公开动作 $a$。令
+\[
+  E(t,a)=\{e\mid te\in\lang(A),\ P(e)=a\}.
+\]
+这里对事件去除重复。两次出现完全相同的事件只需要一种选择。处理器仍然以原来的列表顺序运行完整策略。
+
+\subsection{标签根据当前菜单确定}
+处理器发出 $\term{Schedule}$，请调度器从当前公开动作中做出选择。若选定动作只有一个候选事件，直接执行。多个结果同时合法时，发出 $\term{Resolve}(a,|E(t,a)|)$，请求当前候选列表中的序号。给定 $t,a$，任何能选遍所有结果的解码器都需要至少 $|E(t,a)|$ 种输入。按顺序编号可以达到此界。允许每步重新编号时，最少所需的标签种类为
+\[
+   K_{\mathrm{dyn}}(A)=\max_{t\in\lang(A),a}|E(t,a)|.
+\]
+空规格取 0。某个动作只有一个结果时，计数为 1，执行时可以省去选择序号的请求。
+
+\subsection{为同一事件永久分配同一标签}
+规定标签仅依赖事件 $e$。若两个不同事件具有相同的公开动作，又在某个合法前缀后同时可用，则它们不能获得相同标签。以可达事件为顶点，在所有这样的事件对之间连接一条边。合法的固定编号恰是该图的一种着色，最小标签种类数为色数。综合器逐个尝试标签预算，并对找到的编号证明最优性。
+
+\fact{\textbf{同一规格的两种预算可以相差任意倍数}\quad 给定图的一条边，先发出代表该边的事件，随后只允许选择它的两个端点。端点事件拥有相同公开动作。对 $n>1$ 个顶点的完全图，动态编号只需 2 种选择。每两个端点都能同时出现，固定编号需要 $n$ 种。Rocq 同时证明了这组公理存在正确解释器。}
+
+查询表族在选择模式和读取时分别可能有 $R$ 和 $C$ 种载荷，独立事件来自另一分支。把完成事件的标签设为 0，其余事件使用自己的载荷，即可用 $\max(R,C)$ 种固定标签达到动态下界。对词 $t$，由它编码的脚本恰好输出 $(\stopped,t)$ 当且仅当 $t$ 合法。非法词的编码仍可能重放另一条合法迹。
+
+标签数没有计入公开动作、菜单、整段日志或调度器私有状态。该结果也不保证隐藏载荷，或保证只能看公开动作的策略可复现每个完整策略的所有决定。
+\proofs{\id{TagBoundary.dynamic_exact}、\id{decode_iff}、\id{replay}、\id{dynamic_replay}、\id{SchedulerTags.minimum}、\id{TagGraph.reduction}、\id{gap}、\id{TableBounds.boundary}、\id{stable}。}
+
+\pg{从局部条件生成分支，避免枚举交错}
+\subsection{何时可以直接编译公理}
+原值回复的完备判定需要考察合法前缀。对十个互相独立且均只发起一次的请求，包含空迹的合法前缀已有 $\sum_{i=0}^{10}10!/(10-i)!=9\,864\,101$ 条。若规则已经给出可以在本地计算的下一请求条件，就能直接构造分支。
+
+静态分析检查一个位置发起以后，同一分支是否可能在完成之前发起其他请求。只有能排除这种交错且存在完成事件时，才选用等待。令 $N_j(t)$ 表示发起次数，$B_j(t)$ 表示收到的回复数，$H_j(t)$ 表示等待标记。Rocq 证明
+\[
+                N_j(t)=B_j(t)+\mathbf 1_{H_j(t)}.
+\]
+允许发起新请求时，没有等待中的请求。因此，发起次数和反馈次数都可以从本地回复序列的长度恢复。最后一次反馈的载荷也可以由本地序列恢复，空序列取 0。
+
+\id{LocalGuard} 从公理中提取这些查询与常量的等式。对于同一分支的不同发起位置，检查条件能否证明二者互斥。通过检查后，分支只需根据回复数和最后一次回复选择位置。其他公理由处理器的寄存器继续检查。
+
+\fact{\textbf{保证范围}\quad 对任意成功编译的输入，全部调度策略的结果相等。该静态检查依赖公式的写法。第 1 节的读取规则有两种等价写法，显式给出计数和最后回复条件的写法通过检查，另一种返回空结果。两者的合法语言相等已在 Rocq 中证明。}
+
+\subsection{适用于所有名称互异的协议网络}
+给每个分支内的请求指定从 0 开始的顺序编号，在发起条件中加入本分支的发起次数等于当前位置编号的等式。对于操作名称互异的网络，新增条件已由原程序的执行顺序保证。Rocq 对此类网络证明语言等价、静态编译成功以及编译前后对每个策略的相同结果。静态路径保留整个寄存器布局，不提供最小状态数的保证。
+
+\subsection{Issue \#316 的证据范围}
+三轮实例的操作标识映射到 72 个节点。投影保留操作身份和发起或完成的阶段，载荷统一置为 0。检查器验证标识唯一性及投影后事件词是否属于对应网络的语言。这个投影没有保留内存地址、读写数值和数据来源，不能据此推出完整 Core Language 数据语义正确，或多缓冲区不会被提前覆盖。
+\proofs{\id{StaticFeedback.equal_counts}、\id{LocalGuard.select_exact}、\id{Guarded.exact}、\id{GuardedRead.behavior}、\id{RankedNetwork.total}、\id{equivalent}、\id{same_policy}、\id{Projection.projected_replay}。}
+
+\pg{原值回复与通用压缩回复的交叉检验}
+\subsection{以读取和发布为例}
+独立编写的状态机用读取阶段和发布标记生成 14 条合法前缀。对每条前缀分别试探字母表中的六个事件和一个表外事件。每种实现执行 98 次单步检查，比较有序候选列表、状态更新和完整脚本的输出。测试还覆盖选择首项、选择末项、主动停止、拒绝非法请求和零步数上限。
+
+\begin{center}\small
+\begin{tabularx}{\linewidth}{@{}Yrrrr@{}}
+\toprule
+\id{ReadAfter.memory} 的实现 & 私有状态 & 端口 & 回复基数之和 & 不同输入键\\
+\midrule
+按查询保存寄存器 & 10 & 0 & 5 & 10\\
+等价规则的局部条件编译 & 10 & 0 & 5 & 10\\
+使用全部请求头端口 & 2 & 6 & 5 & 9\\
+按预算选择端口 & 2 & 3 & 5 & 9\\
+\bottomrule
+\end{tabularx}
+\end{center}
+不同输入键以私有状态和端口值的组合计数。无端口时，从前缀树叶子开始合并具有相同后续语言的节点，得到 9 个等价类。这个数值也由 Z3 核对。寄存器方法保留了两个未来行为相同的状态，说明满足公理的直接编译仍有压缩空间。
+
+\subsection{原值回复的独立约束检查}
+在 9 个规格中，Python 根据已导出的字母表和合法前缀重新推断可行等待集合、请求头及各位置的回复种类。对某个观察端口集合，若 Rocq 综合器算出的最小私有状态数为 $q$，则 Z3 对每个回复时机检查 $q-1$ 个状态无法实现，并检查至少一个时机在 $q$ 个状态下可行。共核对 43 组时机和观察条件。冲突规格另外检查不存在合法的等待集合。两条路径共享输入的合法前缀集合。
+
+\subsection{通用压缩回复的 18 个搜索实例}
+15 个实例产生了通过 Rocq 提取检查器的候选。对每个候选，验证程序在全部合法前缀上对照事件菜单，并用提取程序和 OCaml 原生处理器重放动态编号脚本。删除控制表或局部程序、降低已使用的局部状态预算等测试也验证了检查器的拒绝行为。
+
+有 3 个实例没有找到候选，分别是冲突读取、只允许一个私有状态的取模协议，以及只允许两种读取回复的 $(3,1)$ 坐标读取。对这些实例，搜索程序的空结果本身不构成不可实现性证明。第 9 节的定理单独排除了最后一组预算。第~\ref{sec:table}~节的完备性证明专门针对查询表。
+\proofs{\id{test/test_axiom_handlers.ml}、\id{synthesis/compare_mealy.ml}、\id{scripts/check_mealy.py}、\id{scripts/synthesize_messages.py}、\id{synthesis/compressed.ml}。}
+
+\pg{查询表与原生处理器的执行证据}
+\subsection{从公理输入到带标签重放}
+测试把每个实例展开成字母表和规则，调用 \id{TableAxioms.compile}。另由矩阵直接构造四步主序列及其前缀，在每个间隙插入独立事件，去除重复后与公理语义比较。以下五个实例均使用两个私有状态，独立分支预算为 2。表中 $u,r$ 统计生成的接口种类，$\ell$ 为输入的局部状态上限。
+
+\begin{center}\small
+\begin{tabularx}{\linewidth}{@{}Yrrrrrrrr@{}}
+\toprule
+实例 & $R\times C$ & $d$ & $u$ & $r$ & $\ell$ & 端口 & 标签 & 前缀数\\
+\midrule
+坐标读取 $(3,2)$ & $4\times81$ & 3 & 2 & 9 & 7 & 5 & 81 & 4\,874\\
+第 11 节的非对称表 & $4\times5$ & 3 & 2 & 3 & 7 & 5 & 5 & 314\\
+结果编号不连续 & $3\times3$ & 2 & 1 & 2 & 5 & 4 & 3 & 146\\
+三行四列 & $3\times4$ & 3 & 2 & 3 & 7 & 5 & 4 & 191\\
+常量表 & $1\times1$ & 1 & 1 & 1 & 4 & 3 & 1 & 20\\
+\bottomrule
+\end{tabularx}
+\end{center}
+前缀数等于 $2+3R+15RC$。长度为 0 的主前缀有两种独立事件安排，长度为 1 时每行有三种安排，长度为 2、3、4 时每个表项分别有 4、5、6 种安排。全部 5\,545 条前缀均检查了有序菜单、标签范围、提取程序与原生解释器的重放。另检查错误完成、提前停止、阻塞、步数耗尽，以及移除规则、改变规则顺序等输入。
+
+\subsection{独立编码的 688 组预算}
+加入全部 64 张 $3\times2$ 二值表，共 69 张表。用 Z3 的整数和未解释函数表达私有状态、模式回复、局部续延编号、读取回复及解码。对照 \id{TableSearch.compile} 的结果，360 组可行，328 组不可行，全部一致。此处检验立即回复的有限编码条件。额外的 64 张表用于预算检验，前缀重放范围为上表五项。
+
+\subsection{三轮 Issue \#316 执行}
+串行和重叠两条迹各有 125 个事件。给原有 628 条规则增加 72 条顺序条件后，编译器生成 737 个寄存器，两次完整重放各恢复 18 个等待请求。在长度为 7 和 12 的前缀处分别保留 1 个和 2 个挂起请求。测试还核对了逐步的候选列表、选择首项或末项以及过早完成时的拒绝。
+
+\fact{Rocq 证明覆盖形式化运行函数。原生 OCaml 5 实现通过 \id{Effect.Deep} 挂起和恢复一次性续延。上述差分测试检验这份实现，尚无原生运行时与 Rocq 模型之间的细化证明。}
+\proofs{\id{synthesis/check_tables.ml}、\id{scripts/check_query_tables.py}、\id{synthesis/native_handler.ml}、\id{test/test_axiom_handlers.ml}。}
+
+\pg{相关工作的直接对应关系}
+\subsection{公理、监控器与可执行语义}
+Havelund 与 Roşu 的 \lit{https://fsl.cs.illinois.edu/publications/havelund-rosu-2002-tacas.pdf}{Synthesizing Monitors for Safety Properties} 第 5 节给出过去时逻辑的在线监控方式。Godbole、Manerkar 与 Seshia 的 \lit{https://arxiv.org/pdf/2208.06733}{Automated Conversion of Axiomatic to Operational Models} 定理 2 对满足可扩展性等条件的公理给出有限状态、有限历史的操作模型综合，完备性带有重排界。这里的历史寄存器也承担增量检查工作。分支程序的生成进一步需要证明本地历史足以决定请求位置。
+
+Chappe 等的 \lit{https://cambium.inria.fr/~yzakowsk/papers/micro-threads.pdf}{Monadic Interpreters for Concurrent Memory Models} 用 CTrees 分阶段解释并发 LLVM 子集的交错和内存行为。本研究把每个位置的反馈时机、返回值类型及分支续延作为综合结果，并研究哪些接口预算能够实现规格。
+
+\subsection{局部可实现性与控制器最小化}
+Li 与 Wies 在 \lit{https://efl9013.github.io/academic/pldi26_paper.pdf}{Implementability of Global Distributed Protocols Modulo Network Architectures} 定理 5.5 和推论 5.6 给出网络假设下可实现性的充要条件与规范实现，并在 Rocq 中验证。此处的中央处理器可以拒绝候选事件，分支只能根据回复继续。协议允许在任意合法前缀处停止，结果没有涉及无限行为或无死锁要求。
+
+Schewe 与 Finkbeiner 的 \lit{https://finkbeiner.groups.cispa.de/_assets/paper.AMOUNImR.pdf}{Bounded Synthesis} 定理 7、8 讨论分布式实现的有界综合。Abel 与 Reineke 的 \lit{https://embedded.cs.uni-saarland.de/publications/iccad15.pdf}{MeMin} 定理 1 用相容类和后继闭包刻画部分指定的 Mealy 机最小化。这与固定请求头观察后的状态合并直接相关。在本模型中，改变反馈时机或允许额外请求会同时改变可供观察的内容。
+
+\subsection{有限编码、列覆盖与调度标签}
+Sefidgaran 与 Tchamkerten 的 \lit{https://arxiv.org/pdf/1303.0817}{On Cooperation in Multi-Terminal Computation and Rate Distortion} 第 4 页定义 1 已有第 10 节的四函数结构。令块长为 1、输入具有完全支撑并要求零错误，取 $\phi_0=h,\phi_X=a,\phi_Y=z,\psi=D$ 即得到该等式。这是对其定义的特化。原文定义 2 研究渐近错误概率，例 1 涉及索引查询。Miltersen 等也在\lit{https://www.math.ias.edu/~avi/PUBLICATIONS/MYPAPERS/MILTERSEN/JOURNAL/final.pdf}{非对称通信复杂度论文}第 3.2 节讨论了分组传输。
+
+Hien 等的 \lit{https://people.eecs.berkeley.edu/~alanmi/publications/2025/iwls25_dc.pdf}{Ashenhurst-Curtis Decomposition Using Don't Cares} 使用完整函数覆盖部分指定的列。Alon 的 \lit{https://web.math.princeton.edu/~nalon/PDFS/cap2.pdf}{Graph Powers} 第 3 节给出以边为接收方信息、以顶点为消息的构造及色数界。这里需要额外证明的是如何从正确处理器抽取编码、怎样计算可达续延的代价，以及反向生成怎样保持全部合法前缀。
+
+\pg{独立审查与复现}
+\subsection{两位独立审稿人的判断}
+两位审稿人均从没有此前讨论记录的会话开始，检查基线 \id{109636e} 到 \id{7f8f412} 的实现，并复核 \id{6c5e502} 的回复时机与重放定理和 \id{7751880} 所收录的测试源码。审查按 \lit{https://pldi27.sigplan.org/track/pldi-2027-papers}{PLDI 2027 研究论文征稿说明}中的准确性、重要性、原创性和清晰度进行。下表采用本次审查的五分制，评价对象为研究成果与实现。分数属于模拟审查。
+
+\begin{center}\small
+\begin{tabularx}{\linewidth}{@{}Yccc@{}}
+\toprule
+审查重点 & 创新性 & 判断置信度 & PLDI 倾向\\
+\midrule
+语义、可实现性与调度 & 3/5 & 4/5 & 弱拒\\
+有限表分解、综合与实验 & 3/5 & 4/5 & 弱拒\\
+\bottomrule
+\end{tabularx}
+\end{center}
+两位审稿人均认可从任意正确处理器提取有限编码的必要性证明。其中特别重要的一步，是以接收各种回复后显示的请求位置区分续延，从而得到 $\ell\ge d+s+2$。从该约束出发可以反向构造类型化处理器，并验证调度器停止在任意合法前缀时的行为。第二位审稿人还独立执行了五个查询表实例和预算核对。
+
+审稿人认为，四函数结构、列覆盖和固定标签的色数界有直接先例。最强的完备性结论受查询表模板限制，主分支最多四步，另一个分支只有一次独立事件。$m\geq d$ 时，查询表的判定仍限定为立即回复。通用压缩搜索缺少完备性证明。协议投影验证了静态编译路径，可供评价查询表搜索在多分支依赖和实际工作负载下表现的证据仍然有限。
+
+\subsection{复现命令与检查范围}
+在分支根目录、已安装项目依赖及 Python 的 \id{z3-solver} 后执行下列命令。实测环境使用 Rocq 9.1.0、OCaml 5.3.0、Dune 3.23.1、Python 3.9.19 与 Z3 4.12.5。
+\begin{quote}\small
+\id{opam exec --switch=unified-interpreter -- sh scripts/check_synthesis.sh}
+\end{quote}
+脚本在 \id{_build/synthesis/} 独立编译 Rocq 的 \id{Audit} 与 \id{Extract}，运行 \id{rocqchk}。本次 266 项 \id{Print Assumptions} 均报告无额外公理依赖。脚本随后构建 Dune 全部目标，逐字节比较两次提取的 \id{axiom_handlers.ml} 与接口文件，运行 \id{test/} 下的测试和第 14、15 节的独立检查。
+
+\fact{\textbf{复查入口}\quad \id{assumptions.log} 保存逐项审计输出。\id{mealy.json} 保存原值回复的输入与备选接口。\id{compressed.json} 与 \id{guides.json} 分别保存通用搜索的输入与候选。\id{tables.json} 保存矩阵、各组预算和提取程序给出的可行性。以上文件均由同一脚本生成。}
+\end{document}

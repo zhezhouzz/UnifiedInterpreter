@@ -203,6 +203,29 @@ Optional external Python tools can be installed into an isolated local venv:
 ./scripts/bootstrap_external_tools.sh
 ```
 
+## Synthesizing handlers from trace axioms
+
+The [research report](docs/axiom-handler-synthesis.pdf) and its
+[LaTeX source](docs/axiom-handler-synthesis.tex) describe how the
+[Rocq development](rocq/CoreLanguage/Synthesis/) derives local programs,
+reply interfaces, and scheduler choices from finite trace laws. Sections
+10–11 characterize finite query protocols with immediate read replies
+and prove when private memory limits force that timing.
+Sections 14–17 cover validation, related work, independent review, and
+the limits of the results.
+
+With the project dependencies and Python package `z3-solver` available,
+run the proof audit, extraction comparison, native tests, and Z3 checks
+from the repository root.
+
+```sh
+opam exec --switch=unified-interpreter -- sh scripts/check_synthesis.sh
+```
+
+The script writes the audit and test inputs under `_build/synthesis/`.
+The checked configuration used Rocq 9.1.0, OCaml 5.3.0, Dune 3.23.1,
+Python 3.9.19, and Z3 4.12.5.
+
 ## Research Archive
 
 - [`references/README.md`](references/README.md): papers discussed during the
