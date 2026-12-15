@@ -1,5 +1,6 @@
 From UnifiedInterpreter.CoreLanguage.Synthesis Require Import Examples CoreProjection Separation Normalize.
 From UnifiedInterpreter.CoreLanguage.Synthesis Require Import ZeroGate ResourceSearch ReadAfter.
+From UnifiedInterpreter.CoreLanguage.Synthesis Require Import FoldFrontier.
 
 Print Assumptions legal_snoc.
 Print Assumptions transition_iff.
@@ -104,6 +105,19 @@ Print Assumptions ReadAfter.completion_forced.
 Print Assumptions ReadAfter.original_impossible.
 Print Assumptions ReadAfter.conflict.
 Print Assumptions ReadAfter.both_witnesses.
+Print Assumptions FoldLaw.shape_exact.
+Print Assumptions FoldLaw.menus_separate.
+Print Assumptions FoldHeads.view_exact.
+Print Assumptions FoldLower.exposed.
+Print Assumptions FoldLower.parked.
+Print Assumptions FoldUpper.achieves.
+Print Assumptions FoldCost.necessary.
+Print Assumptions FoldCost.exact.
+Print Assumptions FoldFrontier.sharp.
+Print Assumptions FoldFrontier.tight.
+Print Assumptions FoldFrontier.capacity.
+Print Assumptions FoldFrontier.frontier.
+Print Assumptions FoldFrontier.switch.
 Print Assumptions Echo.shape_exact.
 Print Assumptions Echo.separates.
 Print Assumptions Echo.hidden_bound.

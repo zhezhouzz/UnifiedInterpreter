@@ -1,6 +1,7 @@
 From Stdlib Require Import Extraction ExtrOcamlBasic ExtrOcamlNatInt.
 From UnifiedInterpreter.CoreLanguage.Synthesis Require Import Examples CoreProjection Separation Normalize.
 From UnifiedInterpreter.CoreLanguage.Synthesis Require Import ZeroGate ResourceSearch ReadAfter.
+From UnifiedInterpreter.CoreLanguage.Synthesis Require Import FoldFrontier.
 
 Extraction Language OCaml.
 Set Extraction Output Directory "Extraction".
@@ -21,6 +22,8 @@ Extraction "axiom_handlers.ml"
   Justification.view AxiomMemory.size AxiomMemory.memory AxiomColors.rows
   ResourceSearch.compile ResourceSearch.pool ResourceSearch.traffic ResourceSearch.footprint
   Joint.at_budget Joint.minimize Joint.attempt
+  FoldLaw.law FoldLaw.back FoldLaw.exit FoldUpper.machine FoldUpper.need FoldCost.total
+  FoldUpper.wires FoldUpper.color
   ReadAfter.memory ReadAfter.before ReadAfter.between ReadAfter.after ReadAfter.incompatible
   ReadAfter.ask ReadAfter.complete ReadAfter.publish ReadAfter.r ReadAfter.use_value
   Echo.source Echo.root Echo.spec Echo.sent Tradeoff.design Tradeoff.solution

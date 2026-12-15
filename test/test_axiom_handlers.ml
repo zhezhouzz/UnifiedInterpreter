@@ -414,11 +414,45 @@ let check_raw () =
   check (ResourceSearch.compile memory (budget k (len pool) 4) = None) "unreachable read budget";
   check (ResourceSearch.compile memory (budget (k-1) (len pool) 5) = None) "insufficient memory"
 
+let check_frontier () =
+  List.iter (fun n ->
+    let a = FoldLaw.law n in
+    let xs = List.init (2*n) Fun.id in
+    let expected = [] :: List.concat_map (fun x ->
+      let v = x mod n in
+      let t = [issue Echo.root x] in
+      let u = t @ [done0 Echo.root v] in
+      [t;u;u @ [issue {lane=0;site=1+v} 0]]) xs in
+    check (unique (Raw.histories a) = unique expected) "folded replies";
+    check (unique (AxiomSynthesis.options a) = [[];[Echo.root]]) "fold timing";
+    let budget m p r = ResourceSearch.{ memory_cap=m; port_cap=p; reply_cap=r } in
+    List.iter (fun b ->
+      List.iter (fun p ->
+        let g = FoldUpper.machine n b p in
+        let k = if b then (if p=0 then 2*n+2 else n+1) else 2*max 0 (n-p)+2 in
+        let r = if b then 2*n else 3*n in
+        let label = Printf.sprintf "fold-%d-%s-%d" n (if b then "late" else "early") p in
+        check (FoldUpper.need n b p = k && AxiomMemory.size a g = k) "fold optimality";
+        check (ResourceSearch.traffic a g = r && ResourceSearch.footprint g <= p) "fold budget";
+        check (Feedback.waiting (AxiomRun.signature_of g) Echo.root = b) "fold boundary";
+        if n <= 2 || p=n then verify_raw label a g)
+        (unique [0;1;n/2;n;n+1])) [false;true];
+    if n <= 3 then begin
+      let early = require (ResourceSearch.compile a (budget 2 n (3*n))) in
+      let late = require (ResourceSearch.compile a (budget (n+1) 1 (2*n))) in
+      let waiting g = Feedback.waiting (AxiomRun.signature_of g) Echo.root in
+      check (not (waiting early) && waiting late) "timing switch";
+      check (ResourceSearch.compile a (budget n n (3*n-1)) = None) "fold impossible";
+      verify_raw "fold-search-early" a early;
+      verify_raw "fold-search-late" a late
+    end) [2;3;4;8]
+
 let () =
   check_schedule ();
   check_protocols ();
   check_separation ();
   check_semantic ();
   check_raw ();
+  check_frontier ();
   check_projection ();
   print_endline "All synthesis checks passed."
