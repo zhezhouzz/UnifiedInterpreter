@@ -40,3 +40,6 @@ cmp "$build/Extraction/axiom_handlers.mli" _build/default/extracted/axiom_handle
 dune runtest test --force
 dune exec synthesis/compare_mealy.exe >"$build/mealy.json"
 python3 scripts/check_mealy.py "$build/mealy.json"
+dune exec synthesis/compressed.exe -- export >"$build/compressed.json"
+python3 scripts/synthesize_messages.py "$build/compressed.json" >"$build/guides.json"
+dune exec synthesis/compressed.exe -- verify "$build/guides.json"

@@ -7,3 +7,8 @@
  (name compare_mealy)
  (modules compare_mealy)
  (libraries extracted_semantics yojson))
+
+(executable
+ (name compressed)
+ (modules compressed)
+ (libraries extracted_semantics native_handler yojson))
