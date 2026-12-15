@@ -1,0 +1,3 @@
+(library
+ (name native_handler)
+ (libraries extracted_semantics))

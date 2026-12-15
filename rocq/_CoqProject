@@ -90,5 +90,9 @@ CoreLanguage/Synthesis/Structural.v
 CoreLanguage/Synthesis/Protocols.v
 CoreLanguage/Synthesis/Flags.v
 CoreLanguage/Synthesis/FIFO.v
+CoreLanguage/Synthesis/Network.v
+CoreLanguage/Synthesis/CoreProjection.v
 CoreLanguage/Synthesis/Examples.v
+CoreLanguage/Synthesis/Audit.v
+CoreLanguage/Synthesis/Extract.v
 Extraction/Extract.v

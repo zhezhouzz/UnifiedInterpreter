@@ -5,3 +5,7 @@
 (test
  (name test_derived_interpreter)
  (libraries unified_interpreter extracted_semantics))
+
+(test
+ (name test_axiom_handlers)
+ (libraries extracted_semantics native_handler))

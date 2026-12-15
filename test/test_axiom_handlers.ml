@@ -1,0 +1,241 @@
+module A = Extracted_semantics.Axiom_handlers
+module Native = Native_handler
+open A
+module Option = Stdlib.Option
+
+let check condition message = if not condition then failwith message
+let require = function Some x -> x | None -> failwith "missing value"
+let time f =
+  let t = Sys.time () in
+  let v = f () in
+  (v,Sys.time () -. t)
+let len = List.length
+let unique xs = List.sort_uniq Stdlib.compare xs
+let event_text e =
+  Printf.sprintf "%d.%d%s%d" e.owner0.lane e.owner0.site
+    (if e.finish then "-" else "+") e.payload0
+let trace_text t = String.concat " " (List.map event_text t)
+let equal_run label expected actual =
+  if expected <> actual then
+    failwith (Printf.sprintf "%s expected [%s], got [%s]"
+      label (trace_text (snd expected)) (trace_text (snd actual)))
+let reject_outside = issue { lane = 47; site = 31 } 19
+let recorded_service _ r s = recorded r s
+let use_last () xs = match List.rev xs with [] -> Stop | e::_ -> Pick (e,())
+let always_stop () _ = Stop
+let force_outside () _ = Pick (reject_outside,())
+let progress label (r, (stats : Native.stats)) =
+  let t = snd r in
+  let issues = len (List.filter (fun e -> not e.finish) t) in
+  check (stats.resumed + stats.parked = issues + stats.woken) (label ^ " resumed twice");
+  check (stats.woken <= stats.parked) (label ^ " invalid wakeup");
+  check (stats.decisions >= len t) (label ^ " missing decision");
+  r
+let compare_all label a p g pi n s =
+  let expected = reference a p pi n s [] in
+  equal_run (label ^ "/optimized") expected (launch g p pi n s);
+  equal_run (label ^ "/native") expected (progress label (Native.launch g p pi n s));
+  equal_run (label ^ "/stream") expected (streaming a p pi n s);
+  equal_run (label ^ "/native-stream") expected (progress label (Native.streaming a p pi n s))
+
+let all_subsets xs =
+  List.fold_right (fun x ys -> ys @ List.map (List.cons x) ys) xs [[]]
+
+(* 在小实例上独立枚举每个候选表和每个子集，检查反例引导搜索的最低成本。 *)
+let compare_minimum label a p c =
+  let space = all_subsets (basis a) in
+  let checked = ref 0 and good = ref 0 and minimum = ref max_int in
+  List.iter (fun plan ->
+    List.iter (fun features ->
+      incr checked;
+      let l = assemble plan features in
+      match diagnose a p l with
+      | Some (Clash (t,u,e)) ->
+          check (observation l p t = observation l p u) (label ^ " invalid collision");
+          check (answer a p l t e <> answer a p l u e) (label ^ " harmless collision")
+      | Some (Lost t) -> check (local l p t = None) (label ^ " spurious loss")
+      | None ->
+          incr good;
+          minimum := min !minimum (cost c (plan,features))) space) (plans a p);
+  check (!minimum = cost c (best c a p)) (label ^ " not optimal");
+  Printf.printf "minimum %-15s candidates=%d feasible=%d cost=%d\n%!" label !checked !good !minimum
+
+let validate_generate label a p c =
+  let g,seconds = time (fun () -> generate c a p) in
+  let ts = domain a p in
+  let descriptor = g.config in
+  check (diagnose a p descriptor = None) (label ^ " invalid winner");
+  let n = len a.alphabet + 1 in
+  List.iter (fun pi -> compare_all label a p g pi n ())
+    [first_enabled;use_last;always_stop;force_outside];
+  compare_all label a p g first_enabled 0 ();
+  let probes = ref 0 in
+  List.iter (fun t ->
+    let script_inputs = certificate a p [] t in
+    let expected = Stopped,t in
+    equal_run label expected (drive g p recorded_service (len t + 1) script_inputs);
+    equal_run label expected (launch g p script (len t + 1) t);
+    equal_run label expected (execute a p script (len t + 1) t);
+    let m = storage descriptor t and fs = require (local descriptor p t) in
+    check (candidates (types descriptor) g.events (observe_step descriptor g.decide) m fs =
+           menu a p t) (label ^ " reordered menu");
+    List.iter (fun e ->
+      let w = t @ [e] in
+      incr probes;
+      compare_all label a p g script (len w + 1) w;
+      check (g.decide (key descriptor m fs) e = answer a p descriptor t e)
+        (label ^ " successor mismatch")) (reject_outside::a.alphabet)) ts;
+  let size = len (sample a p descriptor) in
+  let rows = unique (List.map (entry a p descriptor) (sample a p descriptor)) in
+  let count_timing k = len (List.filter (fun (_,d) -> d.boundary = k) descriptor.methods) in
+  Printf.printf
+    "exact %-17s prefixes=%d reps=%d rows=%d probes=%d cells=%d/%d ports=%d split=%d await=%d cpu=%.4fs\n%!"
+    label (len ts) size (len rows) !probes (len descriptor.cells) (len (fields a))
+    (len descriptor.ports) (count_timing Split) (count_timing Await) seconds;
+  g
+
+let check_schedule () =
+  let so = validate_generate "gated/state" gated select_program state_price in
+  let ro = validate_generate "gated/reply" gated select_program reply_price in
+  check (so.config.cells = [] && (types ro.config first).form = Constant 1) "reply tradeoff";
+  let anticipates = validate_generate "echo/state" echo select_program state_price in
+  check ((types anticipates.config first).boundary = Split && mode echo select_program first = Await)
+    "boundary tradeoff";
+  let silent = validate_generate "logging" logging notifier reply_price in
+  check ((types silent.config first).form = Constant 0 ||
+         (types silent.config first).form = Constant 1) "dead payload";
+  List.iter (fun n ->
+    let label = Printf.sprintf "capacity-%d" n in
+    ignore (validate_generate label (queue0 n) pair_program state_price)) [0;1;2];
+  ignore (validate_generate "branch" choice_law either_site state_price);
+  ignore (validate_generate "duplicates" { gated with alphabet = q0::gated.alphabet }
+            select_program reply_price);
+  ignore (validate_generate "empty" {alphabet=[]; laws=[]} select_program state_price);
+  compare_minimum "gated/state" gated select_program state_price;
+  compare_minimum "gated/reply" gated select_program reply_price;
+  compare_minimum "echo/state" echo select_program state_price;
+  compare_minimum "capacity-1" (queue0 1) pair_program reply_price;
+  check (width read_law snapshot_program (Complete first) = 2) "read resolution width";
+  check (certificate read_law snapshot_program [] reverse_results =
+    [Action (BeginAt 0);Action (BeginAt 0);Action (Complete second);Rank 1;
+     Action (Complete first);Rank 0]) "read certificates";
+  check (List.filter (function Rank _ -> true | Action _ -> false)
+    (certificate read_law snapshot_program [] [q0;notice;done0 remote 9;done0 first 9]) = [])
+    "unnecessary choice";
+  check (offer (menu capacity_law capacity_program (occupied 0)) <>
+         offer (menu capacity_law capacity_program (occupied 1))) "invisible request";
+  check (observation blind capacity_program (occupied 0) =
+         observation blind capacity_program (occupied 1)) "invalid counterexample"
+
+let valid_request a p t e =
+  let own x = x.owner0 = e.owner0 in
+  let same_phase x = own x && x.finish = e.finish in
+  let starts = List.filter (fun x -> not x.finish && x.owner0.lane = e.owner0.lane) t in
+  let code = List.fold_left (fun c x ->
+      match c with Invoke (_,k) -> k x.payload0 | Halt -> failwith "source past return")
+      (p e.owner0.lane) starts in
+  List.mem e a.alphabet && not (List.exists same_phase t) &&
+  if e.finish then List.exists (fun x -> own x && not x.finish) t
+  else match code with Halt -> false | Invoke (i,_) -> i = e.owner0.site
+
+(* 独立的列表规范。容量、信号、读取和队列语义均不调用生成的公式或电路。 *)
+let open_writes xs t =
+  List.filter (fun e -> not e.finish && List.mem e.owner0 xs &&
+    not (List.exists (fun f -> f.finish && f.owner0 = e.owner0) t)) t
+let limit xs n t e =
+  e.finish || not (List.mem e.owner0 xs) || len (open_writes xs t) < n
+let snapshot_rule t e =
+  if not e.finish || e.owner0 <> remote then true
+  else
+    let rec prior = function
+      | [] -> []
+      | x::_ when x.owner0 = remote -> []
+      | x::xs -> x::prior xs
+    in
+    List.for_all (fun x -> x.finish || List.mem (done0 x.owner0 0) t) (prior t)
+let memory_rule t e =
+  not e.finish || e.owner0 = remote || not (List.mem (done0 remote 9) t) || e.payload0 = 9
+let fifo_rule tags n t e =
+  let push x = x.owner0.lane <> 2 in
+  let enq = List.filter (fun x -> x.finish && push x) t in
+  let deq = List.filter (fun x -> x.finish && not (push x)) t in
+  if e.finish then
+    if push e then len enq - len deq < n
+    else len enq > len deq && (not tags || (List.nth enq (len deq)).payload0 = e.payload0)
+  else e.owner0 <> pollB || len deq > 0
+
+let verify_stream label a p guard =
+  let c = specialize_circuit a and d = static_types a in
+  let prefixes = ref 0 and trials = ref 0 in
+  let rec explore t m fs =
+    incr prefixes;
+    check (m = image a t) (label ^ " wrong local state");
+    let expected = List.filter (fun e -> valid_request a p t e && guard t e) a.alphabet in
+    check (expected = menu a p t) (label ^ " history " ^ trace_text t);
+    check (expected = candidates d a.alphabet (probe c d) m fs) (label ^ " wrong menu");
+    List.iter (fun e ->
+      incr trials;
+      let step = probe c d m fs e in
+      check (Option.is_some step = List.mem e expected) (label ^ " illegal step");
+      match step with
+      | None -> ()
+      | Some m' -> explore (t@[e]) m' (require (commit d fs e)))
+      (reject_outside::a.alphabet)
+  in
+  let (),seconds = time (fun () -> explore [] c.initial (start d p)) in
+  let ts = domain a p and rs = reachable a p [] in
+  check (len ts = !prefixes) (label ^ " prefix count");
+  check (unique (List.map (code_of a []) ts) = unique (List.map (code_of a []) rs))
+    (label ^ " insufficient history classes");
+  List.iter (fun (o,m) -> check (early a p o = bypass a p rs o) (label ^ " bypass");
+    check (m.boundary <> Await || mode a p o = Await) (label ^ " unsafe wait")) (static_api a);
+  Printf.printf "stream %-16s prefixes=%d reps=%d probes=%d cells=%d cpu=%.4fs\n%!"
+    label !prefixes (len rs) !trials (len c.initial) seconds
+
+let check_protocols () =
+  List.iter (fun n -> verify_stream (Printf.sprintf "queue-%d" n) (queue0 n) pair_program
+                      (limit [first;second] n)) [0;1;2];
+  verify_stream "capacity-branch" capacity_law capacity_program (limit [remote;second] 1);
+  verify_stream "snapshot" snapshot_law snapshot_program snapshot_rule;
+  verify_stream "read" read_law snapshot_program memory_rule;
+  verify_stream "bit" one_bit peers (fifo_rule false 1);
+  List.iter (fun n -> verify_stream (Printf.sprintf "fifo-%d" n) (mailbox n) peers (fifo_rule true n))
+    [1;2];
+  let () = check (streaming (mailbox 2) peers script 9 received = (Stopped,received)) "FIFO" in
+  check (fst (streaming (mailbox 2) peers script 9 swapped) = Rejected (done0 pollA 1))
+    "reversed generations";
+  check (fst (streaming snapshot_law snapshot_program script 7 crossing) = Stopped) "late write"
+
+let check_projection () =
+  let graph = require (Projection.checked_graph 3) in
+  let nodes = List.map snd graph in
+  let a = protocol nodes and p = network nodes in
+  let (c,d),build_time = time (fun () -> specialize_circuit a, static_types a) in
+  let native = Native.streaming a in
+  let run_script = run d c script in
+  let serial = require Projection.serialized_records and overlap = require Projection.overlapped_records in
+  let checks label records =
+    let t = List.map (fun r -> require (Projection.erase graph r)) records in
+    check (len t = 125 && len a.alphabet = 125) "Issue 316 cardinality";
+    let (status,result),secs = time (fun () -> run_script (len t + 1) t c.initial (start d p)) in
+    equal_run label (Stopped,t) (status,result);
+    let raw,stats = native p script (len t + 1) t in
+    equal_run label (Stopped,t) (progress label (raw,stats));
+    Printf.printf "issue316 %-13s nodes=%d events=%d rules=%d cells=%d waits=%d cpu=%.4fs build=%.4fs\n%!"
+      label (len nodes) (len t) (len a.laws) (len c.initial) stats.woken secs build_time;
+    t
+  in
+  let t1 = checks "serialized" serial and t2 = checks "overlapped" overlap in
+  check (t1 <> t2) "identical executions";
+  let status,generated = run d c first_enabled 126 () c.initial (start d p) in
+  check (status = Blocked && len generated = 125) "incomplete automatic schedule";
+  equal_run "Issue316 independent history" (Stopped,generated)
+    (reference a p script 126 generated []);
+  let e = List.find (fun e -> e.finish) t2 in
+  equal_run "premature completion" (Rejected e,[]) (run d c script 2 [e] c.initial (start d p))
+
+let () =
+  check_schedule ();
+  check_protocols ();
+  check_projection ();
+  print_endline "All synthesis checks passed."
