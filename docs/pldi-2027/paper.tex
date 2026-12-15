@@ -1,0 +1,1397 @@
+\documentclass[acmsmall,screen,review,anonymous,nonacm]{acmart}
+\usepackage{amsmath}
+\newcommand{\code}[1]{\nolinkurl{#1}}
+\newcommand{\op}[1]{\mathsf{#1}}
+\newcommand{\Tr}{\mathcal{T}}
+\newcommand{\semstep}[1]{\mathrel{\xrightarrow{#1}}}
+\newcommand{\pref}{\mathrel{\preceq}}
+\settopmatter{printacmref=false}
+\title{Deriving an Effect-Handler Interpreter from Trace Axioms for Asynchronous Pipelines}
+\author{Anonymous}
+\begin{document}
+\begin{abstract}
+A branch can issue a read, use its handle, and return while the read is
+still outstanding. How can an interpreter execute a trace specification
+that admits this observation? For a core language of asynchronous pipelines,
+we derive the state and control of an effect-handler interpreter by asking
+what the axioms require at the next observable event. Ordering a signal
+after earlier operations requires remembering the dependencies outstanding
+when the signal was issued. Observing memory at read completion requires
+keeping the address beyond issue, acknowledging the branch's request, and
+giving the scheduler a completion action that survives the branch's return.
+In Rocq we prove that the resulting relational machine reaches exactly the
+legal finite prefixes, including those with missing completions. Factoring
+issue into typed requests and continuations preserves the executable
+machine's results and errors under explicit fuel bounds. Every successful
+handler run then emits a legal prefix. Conversely, complete target and
+compute implementations and a compatible initial memory suffice to replay
+a given legal prefix. We exercise this correspondence on a double-buffered
+kernel and replay all 5,760 complete schedules of an initialized overwrite
+example through the extracted handler interpreter.
+\end{abstract}
+\keywords{trace semantics, algebraic effects, abstract machines, asynchronous pipelines, mechanized semantics}
+\maketitle
+
+\section{Introduction}
+A transfer engine has issued a write into a buffer. A vector engine is ready
+to consume the buffer. The producer issues a signal on its pipeline. At which
+of these points can the consumer rely on the new data? In the language we
+study, the signal records which operations are outstanding on the producer's
+pipeline when the signal is issued. The signal can complete only after those
+operations finish. A matching wait consumes the signal and releases the
+consumer. A scheduler that completes every write immediately can make the
+example look correct even if the program omits the synchronization on which
+the data transfer depends.
+
+Suppose the consumer issues a read after the wait and its next command
+returns the bound variable. The trace axioms settle two different questions. The completed
+write constrains the value at the end of the read. If the return precedes
+that end, the early-use rule governs the value at the return. An interpreter
+that supplies the completed read value as the reply to the request has
+already chosen an order for the two events. A legal observation disappears:
+the consumer has returned and the read is still outstanding.
+
+Our derivation starts by asking which facts about a prefix can affect its
+next event. At read issue the address is known. At read completion the
+relevant write is the latest one to have completed at that address. The
+machine therefore saves the address under the read's identity and consults
+memory when it finishes the read. This division of state also gives a
+division of control. The issue handler acknowledges the request and the
+branch continues with a handle. The scheduler can use the saved identity
+to finish the read even after that continuation has returned. We apply this
+reasoning to the ordering, value and synchronization clauses of a bounded-loop
+pipeline language.
+
+Two correspondences justify the construction. First, the relational
+machine reaches exactly the finite event sequences admitted by the axioms.
+The difficult case is a prefix ending with outstanding operations. The proof
+must account for their identities while leaving their completion events
+outside the observation. Second, factoring branch steps into requests and
+continuations preserves what a scheduling policy can observe before it
+selects an action. Under the stated fuel bounds the two executable
+interpreters consequently return equal results, including errors.
+Together these results give sound handler runs and scripted replay of legal
+prefixes under explicit assumptions on target decisions, computation and
+initial memory. A double-buffer protocol exercises the construction, and a
+native one-shot implementation illustrates how a change in the availability
+check becomes visible to a scheduling policy.
+
+\section{The Specification: Events, Uses, and Prefixes}
+\subsection{A Handoff Seen from Both Sides}\label{sec:handoff}
+Consider a shared address \(a\), an initially clear flag \(h\), and distinct
+pipelines \(p\) and \(q\). One branch writes 42 at \(a\) and signals \(h\)
+from \(p\) to \(q\). A second branch waits on that key, issues a read of
+\(a\) on \(q\), and returns the result. Both branches have permission for
+their accesses. There are no other writes or flag operations. The following
+is the source after shared-address binding. Subscripts name dynamic
+operations in this particular invocation.
+\[
+\begin{array}{ll}
+ \text{Producer on }p & \text{Consumer on }q\\
+ w:\ \op{write}(a,42) & u:\ \op{wait}(p,q,h)\\
+ f:\ \op{set}(p,q,h)  & r:\ x\gets\op{read}(a)\\
+ \op{return}([])      & c:\ \op{return}([x])
+\end{array}
+\]
+Four questions about this program have different answers. Can the wait
+start before the write? Can the producer signal before the write completes?
+Can the read complete before the write completes? Must the consumer return
+42? To answer them, write \(s_o,e_o\) for operation \(o\)'s start and end.
+The following sequence is a possible observation up to the start of the read:
+\[
+       s_u,\ s_w,\ s_f,\ e_w,\ e_f,\ e_u,\ s_r .
+\]
+At the first event the flag is clear. Waiting is observable as soon as the
+request is registered. It occupies \(q\), leaving the producer free to issue
+on \(p\). At \(s_f\) the write has started and its end is absent. The signal
+remembers it. After \(e_w\) the write is visible, after \(e_f\) the flag is
+raised, and after \(e_u\) the flag is clear again. Only now may this consumer
+issue its read. The sequence can be observed with neither branch having
+returned. Table~\ref{tab:handoff} gives enough state to check every one of
+these decisions by hand.
+
+\begin{table}
+\caption{State immediately after each event of the handoff. A dash denotes
+an absent entry. Braces in the signal entry give its issue-time dependencies.}
+\label{tab:handoff}\centering
+\begin{tabular}{@{}lllll@{}}
+\toprule
+Event & Pending operations & Gate on \(q\) & Flag & Latest write at \(a\)\\
+\midrule
+\(s_u\) & \(u\)                      & \(u\) & clear & --\\
+\(s_w\) & \(u,w\)                    & \(u\) & clear & --\\
+\(s_f\) & \(u,w,f\{w\}\)             & \(u\) & clear & --\\
+\(e_w\) & \(u,f\{w\}\)               & \(u\) & clear & 42\\
+\(e_f\) & \(u\)                      & \(u\) & raised & 42\\
+\(e_u\) & --                         & --    & clear & 42\\
+\(s_r\) & \(r\)                      & --    & clear & 42\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Now consider \emph{any} legal prefix of this program containing \(e_r\).
+Phase order supplies \(s_r\). The consumer's wait gates \(s_r\), so \(e_u\)
+precedes it. There is only one signal available to discharge the wait:
+\(e_f\) precedes \(e_u\). The producer orders \(s_w\) before \(s_f\) on
+\(p\), which orders \(e_w\) before \(e_f\). Chaining the required predecessors
+gives
+\[
+               e_w < e_f < e_u < s_r < e_r .
+\]
+The memory rule therefore fixes the value at \(e_r\) to 42. Yet the answer
+for \(c\) depends on a second ordering question. If \(c\) executes between
+\(s_r\) and \(e_r\), it uses an unfinished handle. A permissive policy may
+supply a value other than 42. If \(e_r\) precedes \(c\), that consumer must
+use 42. To see what an interpreter must represent, let \(\pi\) be the
+seven-event prefix above and let \(c(v)\) be the consumer's return of
+\(v\). With an early-use policy admitting 7, the following are observations
+of the same program:
+\[
+ \pi\,c(7),\qquad
+ \pi\,c(7)\,e_r(42),\qquad
+ \pi\,e_r(42)\,c(42).
+\]
+In the first observation the return is final for the consumer. The read
+is still pending, and the second observation extends the first without a
+further source command. In the third, finishing the read fixes what the
+return can observe. The self-fences in the double-buffered kernel enforce
+this last ordering.
+
+\subsection{Events Generated by a Branch}
+\paragraph{Programs.}
+A program creates shared buffers and runs a list of sequential branches.
+Each branch has local variables, scalar operations, aliases, conditional
+control flow, and bounded loops. A dispatch specifies an execution resource
+and an optional pipeline. The target configuration declares resources and
+pipelines and assigns read and write permissions by resource and address.
+Two branches can dispatch to the same resource. Sharing a resource alone
+does not impose a total order on completions.
+
+The specification expands bounded loops and labels operations by branch and
+position in the expanded syntax. We write \(o=(j,\pi)\) for this dynamic
+operation identifier. An event record consists of an owner \(o\) and a
+payload. A write with address \(a\) and data \(v\) has two records,
+\(\op{WriteStart}_o(d,a,v)\) and \(\op{WriteEnd}_o\), where \(d\) is its
+dispatch. A read carries the address at issue and the value at completion.
+A computation carries its arguments at issue and its result at completion.
+Scalar operations, condition tests and returns each have one record serving
+as both start and finish. These choices determine which data an interpreter
+can know when it emits a record.
+
+\paragraph{Candidate generation.}
+Fix a layout \(\lambda\), a configuration \(C\), and a computation relation
+\(M(u,\vec v,v')\) for resource \(u\). A syntax-directed judgment generates
+a finite list of candidate records \(E\) and a list of use records \(U\).
+A use \((c,i,p,v)\) says that operand \(i\) of consumer \(c\) took value \(v\)
+from a binding for asynchronous producer \(p\). For instance, the candidate
+rule for a read generates both records and binds the result variable to
+\(\op{Async}(o)\) in the remaining command. Its local rule leaves the read
+value open. Separate global conditions relate that value to memory and
+to consumers. A branch derivation may stop at an event-producing head.
+
+Write \(\tau\pref E'\) for ordinary list prefix and \(E'\sim E\) for
+permutation. Suppressing the fixed parameters and the indexing of records,
+the core condition on a finite observation is
+\begin{align}
+ \exists E,E',U.\;&\op{Gen}(P,E,U)\land\op{NoDup}(E)
+       \land E'\sim E\land\tau\pref E' \nonumber\\
+ &{}\land\op{Sync}(P,\tau)\land\op{Values}(\tau,U)
+       \land\op{Memory}(\tau). \label{eq:spec}
+\end{align}
+Program semantics additionally requires valid annotations, a well-formed
+source program with the required expansion, and target authorization for
+every observed event. Candidate generation and value consistency share the
+same \(U\). Choosing separate witnesses for them could validate a branch
+using a different operand from the one justified by the trace.
+
+\paragraph{Synchronization.}
+For an operation \(o\), let \(s_o\) and \(e_o\) denote the start and end when
+present. The requirement that \(a\) precede \(b\) in a prefix obliges an
+observed \(b\) to have its required predecessor. It permits the prefix to end
+before \(b\). The five clauses below make up \(\op{Sync}\).
+\begin{description}
+\item[A1. Phase order.] A two-phase operation must start before it can finish.
+\item[A2. Branch order.] Starts follow program order on their branch. A
+blocking wait also gates later starts on the branch until the wait finishes.
+\item[A3. Signal completion.] Suppose an operation starts on pipeline \(p\)
+before a signal starts on \(p\). Completing the signal requires that earlier
+operation to have completed.
+\item[A4. Flag protocol.] For each key \(k=(p,q,f)\), project the trace onto
+signal and wait completions for the key. The resulting word belongs to
+\(\operatorname{Pref}((SW)^*)\). A completed signal can remain unconsumed.
+\item[A5. Pipeline gate.] Once a wait starts on its target pipeline \(q\),
+a later start on \(q\) requires completion of that wait. The restriction also
+affects branches other than the one that issued the wait.
+\end{description}
+The two orders in A2 and A3 have different sources. Branch order is a
+property of the annotated program. Which operations started earlier on a
+pipeline depends on the execution, even for a fixed program.
+
+\paragraph{Visibility.}
+A write becomes visible at its end. A read end requires a matching start and
+takes the value of the most recent \emph{completed} write to its address.
+If there is no such write, the memory clause leaves this read value open.
+Allocation at an address requires that the history contain no completed write
+there. Separately, if a producer has completed before a consumer starts,
+the recorded operand must equal its result. In the opposite order the
+completed-result clause imposes no such equality. Typing and the candidate
+judgment still constrain the enclosing execution.
+
+\section{Deriving a Machine for Prefixes}
+We seek a transition \(s\semstep{r}s'\) that emits one event record \(r\).
+For the handoff of Section~\ref{sec:handoff}, consider stopping just after
+the consumer issues its read. Checking a later read end requires the
+address supplied at issue and the intervening write history. Checking a
+consumer of the handle requires knowing whether the end has occurred
+\emph{at the time of use}. Table~\ref{tab:derive} gives the state that
+answers these queries for each next event. The machine separately retains
+the emitted records and uses for reporting.
+
+\paragraph{Which part of a record becomes state?}
+The operation owner identifies an occurrence of an instruction, and the
+event identifier locates an observation within an execution. A start and
+an end can share an owner. They occupy different positions in the trace.
+Two writes of 42 to the same address also occupy different positions and
+have distinct owners. Both distinctions matter when converting a trace
+into machine actions. The scheduler asks to finish the write with a given
+owner. It need not name the event identifier at which the specification
+will observe that finish. Conversely, a lookup by address alone could not
+choose between two pending writes to that address.
+
+This suggests deriving a state update in two stages. First fix a prefix
+\(\tau\) and a proposed last record \(z\). Rewrite each predicate on
+\(\tau z\) as a predicate already known on \(\tau\) and an obligation
+specific to \(z\). Then ask which queries on \(\tau\) suffice for these
+obligations. For memory the first stage is an exact decomposition. Let
+\(\op{Hist}(H,\tau)\) be the memory judgment starting with reverse history
+\(H\). The proved lemma \code{memory_history_snoc} has the form
+\[
+\op{Hist}(H,\tau z)\ \Longleftrightarrow\
+ \op{Hist}(H,\tau)\ \land\
+ \op{MemoryStep}(\operatorname{rev}(\tau)\mathbin{+\!\!+}H,z).
+\]
+For a read end the second conjunct looks for the read's own start and
+then the latest completed write to the address in that start. A write end
+requires its own earlier start. An allocation checks for the absence of a
+completed write at its address. The other records preserve the memory
+judgment. These cases explain why a pending write records its value even
+though a write end has no value field.
+
+For the second stage maintain \(I\), the table of pending operations, and
+\(W\), the completed-write history indexed by address lookup. Suppose
+\(z=e_w\), \(I[w]=\op{Write}(d,a,v)\). Removing \(w\) and prepending
+\((a,v)\) to the write history makes the following equation true for
+every address \(b\):
+\[
+ W'(b)=
+ \begin{cases}\op{Some}(v)& b=a,\\ W(b)&b\ne a.\end{cases}
+\]
+At the level of the trace, the search first encounters the new write end,
+recovers its address and data from the matching start, and returns the
+new data exactly in the first case. This is the induction step equating
+table lookup with the historical query. At \(s_w\), the historical query
+has exactly its previous answer at every address, so only \(I\) changes.
+An update performed at issue would invalidate the lookup invariant for a
+read ending in the interval between these two events.
+
+\begin{table}
+\caption{Past information used to extend a prefix by one event.}
+\label{tab:derive}
+\begin{tabular}{@{}p{.22\linewidth}p{.71\linewidth}@{}}
+\toprule
+State & Meaning and update point\\\midrule
+Branch cursor & Residual source, dynamic path, environment and loop frames.
+A branch is running, waiting for a particular flag operation, or done.\\
+Pending operations \(I\) & Map from operation identifier to its issue-time
+arguments. Insert on issue and remove on finish. A pending signal also carries
+its dependencies.\\
+Flags \(F\), gates \(G\) & Set of raised keys and association of a target
+pipeline with its current wait. A wait registers in \(G\) at issue and is
+removed at completion.\\
+Writes \(W\), results \(D\) & Most recent completed write value by address
+and completed asynchronous result by producer. Neither changes upon issue
+of a read or write.\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Why a Signal Captures a Set at Issue}
+Let \(I{\restriction_p}\) select the identifiers in \(I\) whose pending
+operation uses pipeline \(p\). At the start of a signal \(f\) on key \(k=(p,q,h)\)
+the machine stores \(B=I{\restriction_p}\) in \(I[f]\). Abstracting from
+target and cursor checks, the completion rule is
+\[
+ \frac{I[f]=\op{Set}(k,B)\qquad B\cap\operatorname{dom}(I)=\varnothing
+          \qquad k\notin F}
+      {(I,F)\semstep{\op{SetEnd}_f}(I\setminus\{f\},F\cup\{k\})}.
+\]
+Every earlier operation on \(p\) either had finished at capture time or had
+its identifier in \(B\). An operation issued later cannot enter \(B\).
+For example, consider the start sequence \(s_a,s_f,s_b\) on \(p\). Once
+\(a\) finishes, A3 allows \(f\) to finish while \(b\) remains pending.
+Checking whether the pipeline is empty at completion would lose this trace.
+Checking only the flag bit would admit a completion while \(a\) is pending.
+This is the point where the trace order of \emph{starts} determines a
+constraint on the order of \emph{ends}.
+
+In the complementary rule, a pending wait \(w\) on \(k\) can finish when
+\(k\in F\). The transition consumes \(k\), removes the gate on \(q\), and
+wakes the branch saved in \(I[w]\). Until then a branch attempting a dispatch
+on \(q\) fails the gate check. Recording only a suspended issuing branch
+would enforce A2 but miss A5 on another branch. Recording only the pipeline
+gate would allow the issuing branch to move to an unrelated pipeline before
+the wait finished.
+
+\subsection{What an Operand Can Observe}
+For an asynchronous binding \(\rho(x)=\op{Async}(p)\), resolution at consumer
+\(c\), position \(i\), emits a use record. If \(D[p]=v\), resolution supplies
+\(v\). Otherwise the relational rule can choose a value and the executable
+rule consults a policy \(Q_{\rm early}(c,i,p)\). This is a choice at the
+consumer and can influence control flow. It need not predict what value the
+producer will eventually compute. At read completion, the other policy
+function \(Q_{\rm init}(a)\) is consulted only when \(W[a]\) is absent.
+The two functions have different domains, a distinction that matters to
+completeness in Section~\ref{sec:replay}.
+
+Consider a single branch that issues a read of \(a\) and returns the bound
+variable. With \(Q_{\rm init}(a)=7\), a permissive consumer policy can yield
+\[
+ \op{ReadStart}_r(a),\qquad \op{Return}_c(777),\qquad \op{ReadEnd}_r(7).
+\]
+The return has completed the branch, yet the machine can still finish \(r\).
+A strict consumer policy rejects the second issue action. With the schedule
+that finishes \(r\) before returning, the result table forces the return
+operand to be 7. Adding an implicit join at operand use would eliminate
+the displayed execution. The example is a mechanized legal trace of this
+language. The loose early-use rule deliberately exposes a synchronization
+error that a stricter execution policy can diagnose.
+
+\subsection{Obtaining Dynamic Identifiers without Expanding the Program}
+The machine must emit the same owners as the specification. Numbering events
+by the time they issue would change a branch's identifiers when another
+branch ran first. A source location alone would identify two iterations
+with each other. We retain the specification's path in the expanded syntax,
+computing it while executing the original loop.
+
+A cursor carries a branch identifier, a path, an environment, the current
+command, and a list of frames. A frame records the induction variable, the
+next index, the upper bound, the body and the command following the loop.
+Entering a nonempty loop binds the current index, takes the path for the
+expanded body and saves a frame. At the end of the body, refocusing resumes
+the remaining loop from that frame. An empty loop proceeds to the following
+command. Aliases and selections update the environment and path without
+emitting an event. Refocusing stops at a command with an observable head.
+
+For the proof we can plug the frames back around the current command, expand
+the result and label it from the current path. If refocusing succeeds, the
+operations and the program order of this annotated residual are preserved
+(\code{refocus_preserves_ops_and_po}). Case analysis on the administrative
+command reduces the loop case to the equation for plugging the saved frame.
+This relates online identifiers to the same identifiers used by the axioms,
+without an execution-dependent renaming relation. Refocusing takes a budget
+because it can pass through several administrative commands before emitting
+an event. That budget is separate from the number of scheduled events.
+
+\subsection{Following a Cursor through Two Loop Iterations}
+The correspondence between the expanded source and the running branch is
+particularly visible on the following program from the validation suite:
+\[
+ \op{for}\ i=0\ \op{to}\ 2\ \op{exclusive}\
+   \{\ x\gets\op{alloc}()\ \}\ ;\ \op{return}([]).
+\]
+The allocation has one source occurrence. The layout receives two different
+dynamic origins. To see where they come from, fix the branch identifier
+\(j\) and write \(L(\pi)=2\pi\), \(R(\pi)=2\pi+1\) for the two path
+constructors on positive integers. The initial path is 1. A nonempty loop
+has the same effect on paths as binding its index in the expanded body,
+which advances to \(L(\pi)\). A linear event head advances to \(L(\pi)\)
+again after issue. Popping a loop frame and skipping an empty range both
+preserve the current path. Thus the observable owners in this branch are
+\[
+ (j,2)\ \text{for the first allocation},\qquad
+ (j,8)\ \text{for the second},\qquad
+ (j,16)\ \text{for the return}.
+\]
+For instance, after issuing the first allocation the path is 4 and the
+current command is a loop end. Popping the frame reconstructs the loop
+starting at index 1, still at path 4. Entering that iteration binds \(i=1\)
+and leads to the next allocation at path 8. After the second allocation
+the path is 16. The remaining interval is empty, so the return keeps that
+path. A scheduler may run another branch between any two of these heads
+without changing any of the three owners. This contrasts with allocating
+identifiers from a single global counter, whose next value would depend
+on those intervening issues.
+
+There are two independent preservation obligations in this calculation.
+The retained operation list contains both the identifiers and the kinds
+of the remaining operations. The retained order relates those identifiers
+even across the boundary between a body and its following iteration.
+With \(C\) denoting the current command and \(K\) the frames, the auxiliary
+plugging function satisfies
+\[
+\begin{aligned}
+ \op{plug}(C,[]) &= \op{expand}(C,\op{LoopEnd}),\\
+ \op{plug}(C, \op{Loop}(i,l,h,B,N)::K)
+   &=\op{expand}\bigl(C,\op{plug}(\op{For}(i,l,h,B,N),K)\bigr).
+\end{aligned}
+\]
+Here the second argument of \(\op{expand}\) supplies the continuation at a
+loop end. This equation lets the proof treat a pop as an equality of
+residuals. Entering a nonempty loop instead exposes the index binding of
+the expanded iteration, which accounts for the path advance. An \(\op{If}\)
+head is observable and selects \(L\) or \(R\) according to the value in
+the branch event. An administrative selection of an operand follows only
+the linear successor; it requires a known Boolean condition. Confusing
+these two selections would change both the trace and the path of
+subsequent allocations. This is why a simulation that records only a loop
+index and an instruction address would require another argument relating
+its addresses to the specified layout.
+
+\section{Factoring Issue Steps into Handlers}
+\subsection{Deriving the Request and Its Reply}
+At an observable head, inspect the data that cross the boundary between a
+single branch and the machine. For scalar computation the branch needs a
+value back. For allocation it needs an address. For asynchronous issue it
+only needs acknowledgment. These result types determine an indexed effect
+signature \(E(X)\). Its ten constructors cover allocation, atomic scalar
+operations, pipeline assignment, read, write, compute, signal, wait,
+branch test and return. The branch denotation uses a finite free computation
+with constructors
+\[
+  \op{Return}:A\to T(A),\qquad
+  \op{Trigger}:E(X)\to (X\to T(A))\to T(A).
+\]
+Here \(A\) includes an error or a list of branch results. For a focused read
+with owner \(o\) and residual command \(n\) the defining equation, eliding
+fuel and path arguments, is
+\[
+ \begin{split}
+ \llbracket x\gets\op{read}(d,a)\mathbin{;}n\rrbracket_\rho
+   =\op{Trigger}(&\op{IssueRead}(o,\rho,d,a),\\[-2pt]
+       &\lambda ().\,\llbracket n\rrbracket_{\rho[x\mapsto\op{Async}(o)]}).
+ \end{split}
+\]
+The unit argument to the continuation marks the instant at which the
+source branch may proceed. The issue handler has checked permission and
+the gate, resolved the address, and stored it under \(o\). The handle
+\(\op{Async}(o)\) can now occur in the next source command. In the handoff,
+that command returns: its operand is resolved against the result table at
+return time. If the scheduler finishes \(o\) first, the finish handler
+queries memory and fills \(D[o]\) before the return. If the branch returns
+first, the pending entry still supplies everything needed to finish \(o\).
+Placing this completion in the branch continuation would leave the latter
+prefix with a returned branch and no agent to issue its read end.
+
+\paragraph{Waits.}
+The request for a wait also has a unit reply. Its handler returns a suspend
+mode carrying the wait identifier along with the event and updated state.
+The scheduler stores the residual computation in a waiting branch until
+the corresponding finish action. Ordinary issues allow the residual to run,
+and a return records the result. Thus two requests with the same reply type
+can impose different conditions on when the continuation runs.
+
+\paragraph{A mechanical reading of the issue rules.}
+Separate the premises of an issue rule by the data they use. The head, its
+owner, the unevaluated operands, and the local environment are available to
+the branch. Memory visibility, pipeline gates, permission checks and early
+use choices depend on the shared interpretation. Finally the tail of the
+source command depends on a typed reply. Table~\ref{tab:effects} makes
+this partition explicit for all ten constructors. Omitting operand
+resolution from the branch is consequential: a handle bound in an earlier
+step can become ready while this branch is suspended. Its binding remains
+the same, while resolving it at the next issue consults a newer result
+table. Capturing a resolved value when building the continuation would
+move that observation earlier.
+
+\begin{table}
+\caption{Reply consumed by the continuation and the immediate consequence
+of handling each branch request. Every successful request emits one record.}
+\label{tab:effects}\centering
+\begin{tabular}{@{}lll@{}}
+\toprule
+Request & Reply & Effect on the rest of the execution\\
+\midrule
+Allocate & Address & Bind the layout-selected address\\
+Atomic operation & Value & Bind the scalar result\\
+Assign pipeline & Pipeline & Bind the checked pipeline\\
+Issue read & Unit & Bind the owner as a result handle\\
+Issue write & Unit & Remember address and data until finish\\
+Issue computation & Unit & Bind the owner as a result handle\\
+Issue signal & Unit & Retain the source-pipeline dependencies\\
+Issue wait & Unit & Save the residual under the wait owner\\
+Branch & Boolean & Select a child and its distinct path\\
+Return & List of values & Publish the branch output\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+For a conditional the split is visible in the equation itself. Suppress
+the common branch identifier, environment and frames in the continuations:
+\[
+\begin{split}
+ \llbracket\op{if}_{o}\ x\ \op{then}\ C_t\ \op{else}\ C_f\rrbracket_{\pi}
+  =\op{Trigger}(&\op{Branch}(o,\rho,x),\\
+ &\lambda b.\ \op{if}\ b\
+    \op{then}\ \llbracket C_t\rrbracket_{L(\pi)}\
+    \op{else}\ \llbracket C_f\rrbracket_{R(\pi)}).
+\end{split}
+\]
+The handler resolves operand zero, checks that it is Boolean, and records
+that choice together with any use of an asynchronous producer. The same
+Boolean drives the continuation. Feeding it a fresh choice on resumption
+could yield a branch record for the true arm and events owned by the false
+arm. For a read, by comparison, the unit reply carries no data. The owner
+needed for the handle was already present in the denotation before the
+request was issued. The eventual read value enters shared state under
+that owner, where a later request can resolve it.
+
+To express the driver independently of a particular constructor, let a
+successful interpretation of \(e:E(X)\) return
+\((x,z,U,\sigma',m)\). These fields are, respectively, the reply \(x:X\),
+the event record, the operand uses, the updated shared state and the
+continuation mode. For a request \(\op{Trigger}(e,k)\), the next local
+state is determined by \(m\):
+\[
+\begin{array}{c|l}
+m & \text{Disposition of the branch}\\ \hline
+\op{Continue} & \text{inspect }k(x)\text{ and install its residual}\\
+\op{Wait}(w) & \text{retain the residual of }k(x)\text{ under }w\\
+\op{Return} & \text{obtain the returned values and mark the branch done}.
+\end{array}
+\]
+Inspecting the residual can itself reveal an error. Only a successful
+driver transition extends the returned history. This sequencing will
+matter when the native driver has to inspect a continuation that can be
+resumed only once. A finish transition has a smaller interface: it emits
+an end record, changes shared state and optionally returns the index of a
+branch to wake. Only finishing a wait uses that last field. In particular
+a read can finish after its branch has returned, because its inputs to
+the finish handler are entirely contained in the pending entry and shared
+state.
+
+\paragraph{Schedulers.}
+At each step the executable loop supplies branch statuses, candidate
+branches and pending operations, with availability bits, to a policy. A
+policy can issue branch \(j\), finish operation \(o\), stop, or report
+that it is stuck. The finish-priority policy prefers a completable pending
+operation. The overlap policy favors round-robin issue while the outstanding
+count is below a threshold. A scripted policy consumes an explicit action
+list and stops when the list ends. Stopping successfully can leave operations
+pending. Each successful result therefore contains the trace, uses, optional
+outputs per branch and the remaining pending count.
+
+\paragraph{Functional correspondence.}
+Let \(H(s,b,r,P)\) and \(A(s,r,P)\) denote the free interpreter and the
+first-order executable interpreter under the same target, value policy and
+scheduling policy. Here \(s\) counts scheduler fuel, \(b\) branch fuel, and
+\(r\) the administrative budget. The theorem
+\code{free_and_derived_equivalent} states
+\[
+       r\geq1\ \land\ s\leq b \quad\Longrightarrow\quad
+       H(s,b,r,P)=A(s,r,P).
+\]
+Equality is at the result type: it includes the four fields of success and
+the returned error on failure. To prove it, relate a running cursor to its
+branch denotation, a waiting cursor to a saved continuation at the same
+wait identifier, and two finished branches when their results agree.
+Strengthen the relation with a lower bound on remaining branch fuel.
+Related states agree on the availability bits for both issue and finish,
+so a common policy selects the same action. One issue consumes at most one
+unit of branch fuel, and the stronger relation is available to the induction
+hypothesis after a scheduler step. Agreement on probes matters even for a
+policy which never attempts a disabled action: changing a bit can change
+the action it chooses.
+
+\subsection{Why a Scheduler Needs Equality of Probes}
+Consider a policy that selects the first enabled branch in its input
+list and stops if there is none. Suppose two interpreters agree on what
+happens whenever they both commit the same successful action. That
+agreement says little about the policy: if the second branch appears
+enabled in just one interpreter, one run can issue it while the other
+stops, even when neither reports an error. To prove functional equality,
+the object to be preserved before asking the policy for a decision is
+the full scheduler input
+\[
+\bigl(\,[\op{status}(j)]_j,\,
+       [(o,\op{enabledFinish}(o))]_o,\,
+       [(j,\op{enabledIssue}(j))]_j\,\bigr).
+\]
+The second list traverses the pending entries in the same order in both
+machines. The third enumerates branch indices. Equality of sets would
+allow one interpreter to exchange the order of two enabled entries. The
+example policy could distinguish that change as well.
+
+Write \(S\sim_m F\) for first-order state \(S\) and free-machine state
+\(F\) with at least \(m\) units of remaining fuel in the branch
+correspondence. Shared synchronization state, memory, and both reverse
+logs are equal componentwise. For a running branch with cursor \(C\),
+the free computation is \(\op{denote}(1+n,r,j,C)\) for some \(n\ge m\);
+the extra unit exposes the current head. For a waiting branch, applying
+the saved continuation to unit yields that denotation and the two states
+name the same wait owner. For a finished branch the relation is equality
+of output lists. This definition avoids a comparison of arbitrary
+functions: the waiting continuation is tested at its only possible argument.
+
+The issue lemma \code{exec_issue_sync_free} quantifies over any proposed
+branch \(j\). If \(S\sim_{m+1} F\) and \(r\ge 1\), there are two cases:
+\[
+\begin{array}{ll}
+ \op{issue}_A(j,S)=\op{Ok}(z,S') &
+ \Longrightarrow\ \exists F'.\
+ \op{issue}_H(j,F)=\op{Ok}(z,F')\ \land\ S'\sim_m F',\\
+ \op{issue}_A(j,S)=\op{Error}(d) &
+ \Longrightarrow\ \op{issue}_H(j,F)=\op{Error}(d).
+\end{array}
+\]
+The second clause accounts for invalid branch indices, waiting branches,
+ill-typed operands and failures when advancing to the next head. Taking
+the success bit in each case gives equality at one position of the issue
+list. Applying the finish lemma to each pending owner gives equality for
+the finish list. Status agreement follows directly from the branch relation.
+The proof can now call the policy on equal arguments, including its private
+state from previous decisions. A stop returns corresponding observations.
+A stuck decision returns the same error. A step either returns that
+action's common error or reestablishes the induction hypothesis with
+smaller scheduler fuel. At zero fuel both loops report exhaustion before
+making another decision. This explains why an explicit final stop costs
+one unit even when it emits no event.
+
+\section{Soundness, Completeness, and Executable Replay}\label{sec:replay}
+Let \(\Tr(P)\) denote the finite record sequences satisfying program semantics
+for the canonical annotation of \(P\). Fix the layout, configuration,
+computation model and decidable equality for pipeline and flag identifiers.
+For the direction that encodes a list of records as a semantic trace, fix
+a trace indexer, an encoding of natural positions into event identifiers
+with a left inverse. Natural numbers supply one instance. Write
+\(\op{init}(r,P)\) for initialization with refocusing budget \(r\).
+
+\paragraph{Theorem 1 (prefix correspondence).}
+For each well-formed \(P\) and finite sequence \(\tau\),
+\[
+  \tau\in\Tr(P)
+  \quad\Longleftrightarrow\quad
+  \exists r,S_0,S.\ \op{init}(r,P)=\op{Ok}(S_0)
+      \land S_0\semstep{*}_{r}S \land \op{trace}(S)=\tau .
+\]
+The star denotes zero or more relational steps at budget \(r\). The Rocq
+theorem is \code{automaton_iff_program_semantics}. In particular, take the
+handoff prefix ending just after an early consumer return. Its machine
+witness must simultaneously record a finished consumer and a pending read.
+Soundness explains how these two facts can belong to one legal prefix.
+Completeness explains why asking the consumer to wait for the read would
+discard that prefix.
+
+\emph{From execution to specification.}
+Induction on transitions maintains a witness for each branch's issued
+commands, as well as invariants on shared state. For pending operations there
+is a complication: syntax generates an end record, but the prefix may stop
+before the value in that record has been determined. The permutation
+invariant quantifies over admissible assignments of these end values.
+Flattening the records generated by the branch witnesses gives a permutation
+of the emitted prefix followed by the missing pending ends, without
+duplicates. When an operation actually finishes, its end is accounted for
+in the prefix. This argument constructs the candidate required by
+Equation~\eqref{eq:spec}. Appending those candidate records in the proof
+makes no assertion that they can all be scheduled as a legal continuation.
+
+Other invariant fields identify \(D\) with observed result records and a
+lookup in \(W\) with the specification's backward search through completed
+writes. The flag invariant identifies an unraised key with a projection
+consisting of complete \(SW\) pairs, and a raised key with such pairs followed
+by one \(S\). At signal completion, the dependency invariant says that an
+earlier start on the source pipeline has already finished or occurs in the
+captured set. The drained-set guard discharges the latter case. Together
+these facts establish the synchronization, memory, use and permission
+clauses on the emitted prefix.
+
+\emph{From specification to execution.}
+Fix the candidate derivations and uses of one legal trace. After \(k\)
+events the replay invariant equates the machine trace with the first \(k\)
+records and assigns a residual candidate derivation to every live branch.
+Every candidate start is either covered already or among the residuals.
+For the next start, program order, unique owners and refocusing identify
+its branch head. For a completion, A1 and uniqueness identify an outstanding
+operation. For instance, if the next record is a signal end and a captured
+dependency remains outstanding, the candidate contains an earlier start
+on the source pipeline whose required completion is absent. A3 excludes
+precisely this case. The converse invariant that each captured dependency
+comes from such an earlier start is important here: a machine that captured
+too many dependencies could be sound and still fail this direction. Memory
+history fixes a read following a write. The relational rule admits the
+specified value when no write precedes it. Induction thus consumes the
+entire observed sequence, including prefixes that stop mid-operation.
+
+\subsection{Building a Candidate for a Prefix with Missing Ends}
+Consider again the read, early return and late completion, but stop just
+after the return of 777. Denote the two records now present by \(s\) and
+\(c(777)\). A branch derivation that contains this use necessarily contains
+the read instruction, and its generation rule produces \(s\) together with
+an end \(e(v)\). The branch has already returned, so there is no residual
+source instruction from which to generate this missing end later. A direct
+invariant that the source generates exactly the machine's current list
+fails on this two-record prefix.
+
+The proof records a history \(B_j\) of issued heads for each branch \(j\).
+Expanding an issued head into records requires a function \(\nu\) assigning
+values to result-producing operations. For a read of \(a\) that expansion
+is \([s,e(\nu(r))]\); the return head contributes the single record
+\([c(777)]\). Define \(\op{block}_{\nu}(B_j)\) by concatenating those
+expansions in issue order. Let \(\op{missing}_{\nu}(I)\) contain one end for
+each pending entry, with a value from \(\nu\) where the label needs one.
+Writing \(\equiv_{\rm perm}\) for list permutation, the central invariant is
+\[
+ \mathop{\mathrm{concat}}\nolimits_j\,\op{block}_{\nu}(B_j)
+       \equiv_{\rm perm} \tau\mathbin{+\!\!+}\op{missing}_{\nu}(I).
+ \tag{*}\label{eq:perminv}
+\]
+It also requires that the list on the right be duplicate-free. Equation
+\eqref{eq:perminv} holds for every admissible \(\nu\). Such an assignment
+agrees with every read or compute end already observed. For a pending compute
+it selects a result related by the computation model to the arguments
+recorded at issue. The model includes a totality witness for that relation.
+For a pending read the assignment leaves the future value open. In the
+example the two sides are \([s,e(\nu(r)),c(777)]\) and
+\([s,c(777),e(\nu(r))]\). This exhibits the candidate permutation even
+though its value choice can still change.
+
+Check preservation at the next transition. When the read completes with 7,
+the class of admissible assignments now contains only those with
+\(\nu(r)=7\). For each such assignment the end moves from the pending
+part on the right of~\eqref{eq:perminv} into the observed prefix. The left
+side has precisely the required end. No field of the earlier return changes.
+At issue, the converse bookkeeping occurs: a two-record block is added on
+the left, while the start is added to \(\tau\) and its end becomes pending
+on the right. A one-record head adds an element to each observed history
+and creates no pending end. These three updates explain why choosing all
+read values once at initialization would complicate the forward proof.
+
+The histories also establish the syntax-directed part of the specification.
+For a live branch, the inductive assertion takes an arbitrary derivation
+of its current residual and prepends the history of issued heads to obtain
+a derivation from the original branch. For a finished branch it supplies
+that derivation outright. On issue the proof composes this assertion with
+the generation rule for the new head. On finish the head has already been
+included in the history. To extract a witness at the current prefix, take
+the stopping derivation at every focused residual. Combining these witnesses
+with~\eqref{eq:perminv} accounts for every observed record once. The
+machine implements none of these ghost histories. Its pending table, use
+log and residual computations suffice to run it.
+
+\subsection{Finding the Next Enabled Action}
+For the converse proof, a semantic witness supplies one list of candidate
+records and uses. An arbitrary ordering of that list need not be
+executable. The proof relies on the synchronization and value constraints
+on the \emph{particular} ordering under consideration. At position \(k\),
+let \(R_j\) be the remaining candidate records for branch \(j\).
+The replay invariant maintains the following facts together:
+\begin{enumerate}
+\item The machine has emitted exactly the first \(k\) requested records.
+\item A running or waiting branch has a well-formed, focused cursor and a
+derivation from that cursor of its residual records and uses. A finished
+branch has empty residual lists.
+\item Every candidate start has either appeared in the first \(k\) records
+or belongs to some \(R_j\). The uses remaining at each branch belong to
+the original witness.
+\end{enumerate}
+The third fact is deliberately about starts. After issue, the candidate
+block's end may have left the residual source along with the start. The
+machine can subsequently find it through the pending table, as the example
+with \(c(777)\) requires.
+
+Suppose the next record is the wait completion \(e_u\) of
+Section~\ref{sec:handoff}. Phase order gives an earlier start for owner \(u\).
+Phase uniqueness rules out a previous end for that owner; the pending table
+therefore contains the wait. The earlier start recovers its key
+\((p,q,h)\) and branch \(j\). To complete it, the implementation must
+establish both that the flag is raised and that \(j\) is waiting for exactly
+\(u\). Project the first \(k\) records onto completions for the key to
+obtain a word \(v\). Since \(vW\) is admitted by the flag language, \(v\)
+must consist of complete pairs followed by \(S\). The flag invariant then
+gives a raised key. The pending-wait invariant identifies branch \(j\)'s
+state, and the transition removes the gate and wakes that branch. This
+step would fail for a spurious extra wait entry even if every emitted
+trace so far were legal. Hence the converse proof needs the implication
+from a stored wait back to an observed start, as well as the implication
+used for soundness.
+
+One further existential in Theorem~1 concerns the common refocusing budget.
+The number of administrative steps required after different issues need
+not be equal. Replaying another record may produce a larger bound than
+the one used to replay the prefix so far. The mechanization proves that
+successful refocusing is monotone in its budget: if a cursor yields \(C'\)
+at \(b\), it yields the same \(C'\) at \(b'\ge b\). The proof lifts this
+lemma through initialization and through relational runs. It can therefore
+take a common larger budget for the prefix and the new transition, keeping
+the prefix's state and owners. Finiteness of the requested trace makes
+this construction sufficient. It gives no schedule-independent numerical
+bound for all inputs.
+
+\subsection{Recovering Executable Choices}
+\paragraph{Theorem 2 (handler soundness and scripted replay).}
+Fix a well-formed program, sound target checks and a sound implementation
+of the computation relation. Every success of the first-order interpreter
+emits a sequence in \(\Tr(P)\). By the functional correspondence of
+Section~4, the same holds for the free handler interpreter at budget
+\(r\geq1\) and branch fuel at least its scheduler fuel
+(\code{free_interpreter_sound}). For the reverse direction fix
+\(\tau\in\Tr(P)\). Assume that
+the target checks accept every permitted action and that for every allowed
+compute result \(v\), the executable compute function on the same arguments
+returns \(\op{Some}(v)\). The latter hypothesis restricts instances with
+genuinely multivalued computations. Also fix an initial-memory function
+\(m\) such that
+\[
+  \forall\,\op{ReadEnd}_o(v)\in\tau.\quad
+  \text{no earlier completed write to its address }a
+  \ \Longrightarrow\ m(a)=\op{Some}(v).
+\]
+Then there exist a value policy, a script \(L\), a budget \(r\geq1\) and
+a successful result with events exactly \(\tau\), using scheduler fuel
+\(|L|+1\). The last unit lets the policy stop. The same script works for
+the free interpreter with branch fuel \(|L|+1\).
+
+The construction reads issue and finish actions off a relational run from
+Theorem~1. Its recorded uses yield an early-value oracle keyed by consumer,
+operand index and producer. Uniqueness at each such key makes lookup agree
+with the relational choice. At reads without a prior write, consistency with
+\(m\) supplies the necessary executable choice. The resulting statement
+(\code{derived_interpreter_complete}) supplies a script for each such
+prefix. The equality of the two interpreters transfers the result to
+\code{free_interpreter_complete}. In particular, a script may end just
+after an early return: stopping the scheduler preserves the pending read
+without adding its end to the reported sequence.
+
+\paragraph{Why the two completeness statements differ.}
+Take two reads of the same address before any completed write there. The
+memory clause permits them to finish with 0 and 1, respectively. No function
+of the address alone can supply both results. Increasing the scheduler fuel
+or exploring more schedules cannot reproduce those two observations with
+the given value interface. In contrast, two early uses of one producer at
+different consumers have different oracle keys. The granularity of the
+policy arguments is therefore part of the executable semantics.
+
+\paragraph{Reading the quantifiers as a replay interface.}
+Given a particular pending read, there are three different sources for
+the data that eventually appear in an execution. The start fixes its
+address by resolving an operand. The end observes the last completed
+write there, or asks \(Q_{\rm init}\) when the address has no completed
+write. A consumer that starts before the end can separately ask
+\(Q_{\rm early}\). Reproducing a past run from a source program and a
+list of scheduling actions therefore requires knowing which of these
+lookups the run will make. Supplying just the write history and the
+returned values would be insufficient when an early value changes a
+branch test and thereby changes the rest of the requested trace.
+
+For the running 777/7 example, name the branch \(j\) and consider the
+script and the two policy entries
+\[
+\begin{aligned}
+ L &= [\op{issue}(j),\,\op{issue}(j),\,\op{finish}(r)],\\
+ Q_{\rm early}(c,0,r)&=\op{Some}(777), &
+ Q_{\rm init}(a)&=\op{Some}(7).
+\end{aligned}
+\]
+At the first action the pending table receives the read and the local
+environment receives its owner. At the second, querying the result
+table yields no entry. The early oracle supplies 777, the use is recorded,
+and the branch returns. At the third, the memory oracle supplies 7.
+Stopping after these actions yields the three-record witness. Truncating
+the script after its second action yields another legal prefix, with a
+returned branch and one pending operation. Changing just the second
+action to \(\op{finish}(r)\) forces a later return to use 7, since the
+result table now takes precedence over the early oracle. Thus it is the
+ordering of two named actions that changes which policy entry is relevant.
+
+The proof obtains \(Q_{\rm early}\) from the \emph{chosen} run's use
+records. A consumer can use the same producer at two operand positions.
+Including the position in the lookup key lets those occurrences carry
+different choices while the producer is unfinished. For repeated
+references to the very same key, the proof establishes uniqueness of its
+recorded value, making the order of the lookup list immaterial. The
+address argument to \(Q_{\rm init}\) deliberately identifies more
+observations, and the consistency premise has to cover all of them. These
+facts explain the placement of the quantifiers in Theorem~2: for each
+legal target and compatible memory there exists a usable policy and script.
+They also explain a practical reporting choice. A scheduler that emits
+witnesses for another interpreter should save the early-use entries and
+initial memory together with the action list.
+
+\section{Implementation and Validation}
+We use concrete schedules to examine overlap, distinguish competing
+execution rules, and test how far the Rocq correspondence extends to
+native one-shot effects.
+
+\subsection{A Double-Buffered Transfer and Compute Kernel}
+The kernel models two branches executing bounded loops. The transfer branch
+reads input tiles from global memory into alternating local buffers. The
+vector branch reads the selected local buffer, computes an elementwise
+function asynchronously, and writes the result to an output address. Each
+buffer has a ready flag for the consumer and a free flag for the producer.
+The consumer initially signals the free slots. Figure~\ref{fig:kernel}
+shows the steady-state protocol. A self-fence on pipeline \(p\) expands to
+a set followed by a wait on a separate key from \(p\) to itself. It uses
+the same A3--A5 rules as an inter-pipeline handoff.
+
+\begin{figure}
+\begin{minipage}[t]{.50\linewidth}
+\textbf{Transfer, iteration \(i\)}\\
+Select slot \(b=i\bmod 2\).\\
+Wait for \(\op{free}[b]\).\\
+Issue \(x\gets\op{read}(\op{input}[i])\).\\
+Self-fence the transfer pipeline.\\
+Issue \(\op{write}(\op{buffer}[b],x)\).\\
+Signal \(\op{ready}[b]\).
+\end{minipage}\hfill
+\begin{minipage}[t]{.47\linewidth}
+\textbf{Vector, iteration \(i\)}\\
+Select slot \(b=i\bmod 2\).\\
+Wait for \(\op{ready}[b]\).\\
+Issue \(x\gets\op{read}(\op{buffer}[b])\).\\
+Self-fence, issue \(y\gets\op{compute}(x)\).\\
+Self-fence, issue \(\op{write}(\op{output},y)\).\\
+Self-fence, signal \(\op{free}[b]\).
+\end{minipage}
+\caption{Operations issued by the two source loops. A signal and a wait each
+have separate start and end events.}
+\Description{Two cooperating loops select the same slot by iteration parity.
+The transfer loop publishes a tile and the vector loop releases its slot after use.}
+\label{fig:kernel}
+\end{figure}
+
+Why are two local buffers interesting? Transfer of tile 1 into slot \(B\)
+can overlap processing of tile 0 from slot \(A\), but transfer of tile 2
+reuses \(A\). An observation that the two branches use addresses \(A,B,A\)
+alone cannot establish which write the vector read observed. Our evaluation
+checks the actual output-write payloads as well as the occurrence and order
+of selected overlap events. The overlap predicate observes the second input
+read starting before the first vector output write starts, the write to \(B\)
+starting before the selected release of \(A\), and the next write to \(A\)
+starting after that release starts. These tests refer to records generated
+by the same interpreter that computes the values.
+
+\begin{table}
+\caption{Three input tiles, 1,024 elements apiece. Peak counts pending operations,
+including synchronization. Output observations are taken at vector writes.}
+\label{tab:results}
+\centering
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Scheduling policy & Events & Peak & Pending at stop & Output heads\\
+\midrule
+Finish priority &125&2&0&101, 102, 103\\
+Overlapping round robin &125&6&0&101, 102, 103\\
+\bottomrule
+\end{tabular}
+\end{table}
+Table~\ref{tab:results} reports the concrete OCaml instance. The corresponding
+Rocq example is parametric in the three tiles and the element function
+implemented by the compute model. It proves that the output writes contain
+the mapped tiles in input order for each of the two runs. Both branches
+return empty lists. Examining branch returns alone would miss the data result.
+Finish priority can reach two pending operations because a pending wait can
+require another branch to issue before any pending completion is enabled.
+The count is a semantic measure of overlap, with no assumed cycle cost or
+hardware throughput attached. The existing universal address-selection
+theorem concerns each observed iteration. The two completed schedules do
+not establish a universal read-from or overwrite-safety theorem.
+
+\subsection{Varying the Scheduling Policy on the Same Kernel}
+The comparison in Table~\ref{tab:results} changes two policy decisions at
+once. Finish priority scans branches in index order. The overlapping
+policy rotates the initial branch index and uses a threshold \(t\) to
+decide whether to try issue or finish first. To isolate the latter choice,
+we ran the native interpreter with every integer \(t\) from 0 to 12,
+keeping the rotational policy, target, buffers and input tiles fixed. Each
+run used scheduler fuel 300, refocus budget 32, and the same strict
+operand policy as the two executions above. We checked the entire
+1,024-element payload of each of the three vector writes against its
+expected tile. We also compared complete sequences of event records,
+including owners, values and dispatches, for equality across thresholds.
+
+\begin{table}
+\caption{Thirteen settings of the round-robin policy on the three-tile
+kernel. Settings on the same row produced identical event sequences.
+Distinct rows produced different event sequences.}
+\label{tab:threshold}\centering
+\begin{tabular}{@{}lrrl@{}}
+\toprule
+Threshold \(t\) & Peak pending & Events & Selected overlap predicate\\
+\midrule
+0, 1 & 2 & 125 & true\\
+2    & 2 & 125 & true\\
+3    & 3 & 125 & true\\
+4    & 4 & 125 & true\\
+5    & 5 & 125 & true\\
+6 through 12 & 6 & 125 & true\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Three features of Table~\ref{tab:threshold} follow from the definition
+of the experiment. First, \(t\) is an order of preference. When the count
+reaches \(t\), the policy tries enabled finishes first. If no finish is
+enabled it can still issue. A threshold of zero can thus make progress
+from the empty state, and a threshold of one can reach a peak of two. A
+hard resource cap would define another scheduling problem. Second, peak
+occupancy and the Boolean overlap predicate are coarse observations.
+Thresholds 1 and 2 agree on both, on the number of events, and on the
+outputs. They disagree on the event sequence. Thus verifying these
+quantities would be insufficient as a differential test for the interpreter.
+Third, all thresholds from 6 to 12 select the same sequence on this
+instance. This equality is stronger than agreement on the tile contents.
+It is a property of this program, input and deterministic policy; the
+experiment places no upper bound on the pending count of other schedules.
+
+The overlap predicate itself asks about selected \emph{starts}. For
+example, one comparison checks whether the write to slot \(B\) starts
+before a particular release of slot \(A\) starts. That observation can
+hold at a low threshold, including when the two relevant data operations
+are never pending simultaneously. Conversely the outstanding count includes
+pending synchronization operations. These measurements answer different
+questions about a trace. Neither is a substitute for following the
+read and write owners when asking which tile the consumer actually used.
+
+\subsection{Enumerating All Schedules of the Overwrite Program}
+The double-buffer runs exercise long histories but sample the available
+choices. A smaller two-branch instance makes an exhaustive experiment
+possible. Fix a writer issuing three writes to one shared address and a
+reader issuing a single read there. Name
+the writes \(w_{10},w_{20},w_{40}\) by their distinct payloads, the read
+\(r\), and the two returns \(t_w,t_r\). All writes are on one pipeline
+and there are no flag operations. The read uses direct dispatch to the
+same address. The writer must issue its three starts in source order.
+Each write may complete any time after its own start. In particular it
+may complete after \(t_w\). The reader returns the value of its handle.
+A strict early-use policy requires the read to finish before that return.
+
+\paragraph{Method.}
+At each node of a depth-first traversal we call the extracted first-order
+issue function once for each branch and the extracted finish function once
+for every pending owner. A successful call creates one successor. A failed
+call creates none. Functional states allow different successors to start
+from the same prefix. We neither merge states nor prune commuting actions.
+Thus each path counts one action history, even if several histories have
+identical final memory and outputs. A leaf counts as complete only when
+both branches are done and there are no pending operations. The traversal
+also checks that every other visited node has at least one successor. This
+last check distinguishes a complete history from a maximal stuck prefix.
+
+We repeated the traversal with two memory policies. In the first, the
+initial-memory function is everywhere undefined. In the second it supplies
+1 at the shared address (its values elsewhere are immaterial). Both use
+refocus budget 8 and disallow early operand use. For each complete history
+we turn the traversed actions into a script and execute it from the source
+with the extracted free interpreter. Replay compares the entire event list,
+use list, both branch outputs and pending count. Its scheduler and branch
+fuel are each 11, allowing ten actions and the final policy stop. This
+procedure exercises the theorem through the public interpreter even for
+action orders that the two built-in schedulers would never select.
+
+\begin{table}
+\caption{Complete action histories grouped by the value read. Each write
+has a distinct value, so these groups also identify the source of the read.}
+\label{tab:enumeration}\centering
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Initial value & Initial source & \(w_{10}\) & \(w_{20}\) & \(w_{40}\) & Total\\
+\midrule
+Undefined & 0 & 1,408 & 1,140 & 836 & 3,384\\
+1         & 2,376 & 1,408 & 1,140 & 836 & 5,760\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+There is an independent combinatorial check on the larger total. In the
+initialized instance every order consistent with local starts, each
+start--end pair, and the reader's strict use is executable. No wait is
+present, the target permits all these accesses, and a read can always
+obtain a value. The writer has seven events and must start \(w_{10}\)
+first. For any fixed order of the remaining commands after omitting the
+end of \(w_{10}\), there are six places to reinsert that end after its
+start. The suffix starting with \(w_{20}\) has four places to insert
+\(e_{w_{20}}\) after its start. Starting with \(w_{40}\), the two orders
+of its completion and the writer's return are both allowed. Hence there
+are \(6\cdot4\cdot2=48\) writer orders. The three reader events form a
+single chain \(s_r<e_r<t_r\). Interleaving it with any writer order gives
+\[
+                    48\binom{10}{3}=5{,}760 .
+\]
+The argument would fail under a rule that implicitly drained the writer's
+pipeline on return. It would also fail for a policy that supplied an early
+value for the reader's return.
+
+Removing the initial value disables precisely those read completions for
+which no write has yet finished. A history with an earlier completed write
+still uses that write, independently of the initial-memory function.
+Consequently the three write-source columns in Table~\ref{tab:enumeration}
+are unchanged. The reduction in total histories is exactly the number
+that previously observed the initial source. The unequal counts for
+10, 20 and 40 are also informative: the three starts have a fixed source
+order even though their finishes can be permuted. Counting distinct
+outputs would erase this asymmetry. These are counts of histories and
+imply no probabilities for the outcomes of a hardware scheduler.
+
+\paragraph{Counting the reads that observe the initial value.}
+One can also derive the difference between the rows of
+Table~\ref{tab:enumeration} without executing the interpreter. Fix one of
+the 48 writer orders and let \(k\) be the position of its first write
+completion, starting at 1. The reader can observe the initial value exactly
+when \(e_r\) precedes writer event \(k\). Describe an interleaving by the
+number of writer events already seen at each reader event. These three
+numbers \(x,y,z\) satisfy \(0\le x\le y\le z\le7\); every such triple
+specifies one interleaving for the chosen writer order. The middle
+coordinate is the observation point for the read. Thus there are
+\[
+          N_k=\sum_{y=0}^{k-1}(y+1)(8-y)
+\]
+initial-source interleavings: once \(y\) is fixed there are \(y+1\)
+choices for \(x\) and \(8-y\) choices for \(z\). An issue-time memory
+semantics would put the inequality on \(x\), producing a different count.
+
+\begin{table}
+\caption{Independent count of initialized executions in which the read
+finishes before the first completed write. Positions count writer events only.}
+\label{tab:initial-count}\centering
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+First write-end position \(k\) & 2 & 3 & 4 & 5\\
+\midrule
+Writer orders & 8 & 16 & 18 & 6\\
+Reader placements \(N_k\) per order & 22 & 40 & 60 & 80\\
+Histories observing initial memory & 176 & 640 & 1,080 & 480\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+To obtain the multiplicities in Table~\ref{tab:initial-count}, take
+\(k=3\). The first two events must be the first two write starts. Either
+write can finish third. Of the four events left, the third write's start
+must precede both its end and the writer's return. The other outstanding
+write may finish anywhere. This gives eight suffixes for each choice of
+third event. At \(k=2\) the first write has already finished and only the
+two-write suffix remains. At \(k=4\) all three writes have started and
+there are three choices for the first end followed by six permutations
+of the remaining events. At \(k=5\) the writer has even returned before
+its first end, leaving six orders for the three completions. Summing the
+products gives 2,376 histories. Together with the total 5,760 this
+predicts the 3,384 histories executable with undefined initial memory.
+The agreement tests the observation time of a read and the treatment of
+outstanding writes after return, two rules that a single final-memory
+comparison would have difficulty distinguishing.
+
+The partial runs provide a further check on what is being counted. At
+depth two the initialized traversal has five histories and the traversal
+with undefined initial memory has four. The missing history starts and
+immediately finishes the read. At depth nine the counts are 5,760 and
+3,384, respectively, already equal to their complete-history totals.
+Every such prefix has exactly one remaining event. Earlier observation
+points need not have this property. A scripted policy can stop there
+successfully, which is why Theorem~1 ranges over prefixes even when a
+particular validation question asks only about complete schedules.
+
+\subsection{Discriminating Between Similar Execution Rules}
+\paragraph{Read at issue or at finish?}
+In another test one branch writes 10, 20, and 40 to one shared address.
+The second branch starts its read after the write of 10 finishes. The write
+of 20 finishes during the read. The write of 40 starts before the read
+finishes but is still pending. The read must return 20. Taking a memory
+snapshot at read issue would give 10, whereas consulting the most recently
+issued write would give 40. The script stops with the writer's return still
+unobserved. This verifies a particular visible value on a genuinely partial
+execution.
+
+\paragraph{Choice at an unsupported observation.}
+On a read of an unwritten address, a script that explicitly requests the
+completion receives an uninitialized-read error under a strict policy
+with no initial value. A scheduler that selects only enabled actions
+can instead exhaust its alternatives and report a stuck state. A permissive
+instance supplies 99 and finishes with that value. A second pair of tests
+uses the 777/7 example to exercise the other choice function. These pairs
+exercise distinct causes of underspecification and show why a rejected
+action is not by itself evidence of a program-level deadlock.
+
+\paragraph{Resource sharing and allocation.}
+Scripted two-branch examples put each branch first in turn when both use one
+execution resource without a pipeline. A loop-local allocation example
+checks that successive iterations receive distinct addresses. The latter
+test depends on the dynamic paths assigned by refocusing: the layout derives
+an allocation's address from its dynamic origin.
+
+\subsection{Extraction and Native One-Shot Effects}
+Rocq extraction supplies a reference implementation of both the functional
+machine and the free interpreter. A second implementation uses typed OCaml~5
+effect constructors and \code{Effect.Deep.match_with}. Each branch performs
+a request and suspends with a pair comprising the request and a one-shot
+continuation. The scheduler can inspect the request repeatedly without
+resuming it. On committing an issue action it handles the request and
+resumes the continuation once. A wait leaves the residual fiber unavailable
+until the recorded wait operation finishes.
+
+The differential harness compares corresponding event payloads and owners,
+operand-use records, optional outputs, pending counts and error constructors
+across the two representations. It exercises the two pipeline schedules and
+the resource, memory, early-use and allocation examples. The overlapping
+run is also compared with the extracted free interpreter. A separate check
+passes its 125 events through the enclosing runtime's trace interface. The
+scope of these comparisons is the tested inputs. The equality theorem of
+Section~4 relates the two \emph{Rocq} functions.
+
+To test the distinction, keep the loop-local allocation program, finish
+priority and scheduler fuel 20 fixed. With refocus budget 16 both native
+and extracted runs succeed. At budget 2 the extracted machine reports
+\code{ErrDeadlocked} and the native run reports \code{Err_refocus_stuck 0}.
+The machine's probe includes advancing to the next event head. If this
+advance fails, the only branch is disabled. The native probe checks the
+current request, then discovers the shortage after committing and resuming
+the continuation. Thus even with identical issue handlers, a policy observing
+availability bits can distinguish the implementations. A proof for the native
+runtime would have to relate the probes as well as committed effects.
+
+The two-iteration example lets us locate the first differing decision.
+Initially, entering the nonempty loop consumes one refocusing step and
+recognizing the allocation head consumes a second. Both runtimes therefore
+reach the allocation at owner \((1,2)\) during initialization. Computing its address succeeds
+and leaves the memory history unchanged. In the extracted probe the
+prospective successor starts at the end of the body. Popping the frame and
+entering the next iteration already uses two steps. Recognizing the second
+allocation needs a third. Since the probe covers the whole transition,
+the branch is marked disabled. There are no pending operations and the
+branch has not returned, so the finish-priority policy reports a stuck state.
+In the native probe, inspecting the suspended allocation request suffices
+to mark the branch enabled. Only commitment resumes the continuation and
+encounters the administrative limit. Both errors are consistent with their
+respective drivers. They distinguish two possible interfaces for a client
+that wants to explore alternative schedules: checking the current request,
+or checking that executing it will expose a valid successor.
+
+\paragraph{Mechanization and trust boundary.}
+The supplement builds the specification, machine, handlers, proofs and
+examples using Rocq 9.1.0. The assumptions audit covers 20 named results,
+including the prefix equivalence, scripted replay and the functional
+correspondence. Each is closed under the global context. Target soundness,
+computation-model obligations, well-formedness and the indexer remain
+explicit theorem parameters. We also check the compiled proof dependencies
+with \code{rocqchk}. Some concrete example equalities use
+\code{vm_cast_no_check} during proof construction. The supplemental
+instructions include independent checking of the resulting proof objects
+and execution of the extracted and native examples. The general correspondence
+proofs concern a mathematical target model. Establishing that a particular
+device or lowering pass implements that model is a separate obligation.
+
+\section{Related Work}
+\paragraph{From axioms to execution.}
+Svyatlovskiy, Mermelstein and Lahav~\cite{sharedvar} use preservation of
+final states under trace rewriting in their adequacy proof for shared-variable
+concurrency. Their full-abstraction results quantify over contexts. Our
+correspondence fixes a program and its finite observations, down to the
+identity of an unfinished request. Two schedules reaching the same final
+memory may differ on those observations.
+Nienhuis, Memarian and Sewell~\cite{cpp} mechanize agreement between an
+axiomatic C/C++11 model and an incremental operational model. Their results
+show why simply constructing a weak-memory execution in program order can
+lose behaviors. Our construction exploits different structure: a read is
+constrained by writes already completed in the observed prefix, a handle is
+usable before completion, and a signal captures a set indexed by earlier
+starts. These properties explain why forward replay works here. An axiom
+allowing reads to observe future writes would require a different argument.
+Sharma, Bauer and Aiken~\cite{weft} give operational rules and verification
+algorithms for producer--consumer synchronization with GPU named barriers.
+WEFT tracks barrier generations to verify warp-specialized programs.
+Interpreting a reusable flag in our machine requires both the alternating
+sequence of completions on its key and the operations outstanding on its
+source pipeline when the signal was issued.
+
+\paragraph{From control to requests.}
+The functional correspondence between evaluators and abstract machines
+derives representations of control from an evaluator~\cite{ager}.
+Our starting predicate specifies the order of observations. The read
+example exposes an additional choice: the branch can continue at issue,
+while completion requires state that outlives that continuation. The prefix
+correspondence justifies putting that state under scheduler control.
+Refocusing fuses repeated
+reconstruction and decomposition of residual terms~\cite{refocus}.
+Here the residual command also has an externally observable identity: its
+path determines the owner of an event and can determine an allocation address.
+The plugging argument must therefore preserve the annotated residual's
+operations and program order. Algebraic handlers separate the performance of
+an operation from its interpretation~\cite{handlers}. Interaction
+trees~\cite{itrees} provide a mechanized representation of interactive
+computations. Our finite free computations use the same typed
+request/response pattern. The main proof obligation lies at their boundary
+with the scheduler, which can finish a request independently of the branch
+that issued it. OCaml's one-shot continuations~\cite{ocaml} furnish a native
+realization and motivate the distinction between probing and resuming.
+
+\paragraph{Analyzing observed executions.}
+Synchronization-preserving race prediction~\cite{syncp} searches for a
+reordering of an observed execution that exposes a race. A replay engine can
+validate candidate schedules produced by such an analysis. Adapting the
+analysis would require preserving the source-pipeline dependencies captured
+at signal issue and reevaluating visibility at read completion. The results
+here establish legality of successful replays. They leave discovery of
+candidate schedules and completeness of any reduction algorithm open.
+
+There are concrete choices for what such a predictor should observe.
+The Reads-From Fuzzer of Wolff et al.~\cite{rff} uses new read--write
+pairings to guide scheduling. In our double-buffer example two rounds
+can write identical data. An output comparison would miss a consumer
+reading the wrong round. Scanning completion records and looking up each
+operation's address at its start recovers the identity of the last
+completed write. One test objective is a read in round \(i\) observing
+the write from round \(i+2\) to the same slot. A reported witness could
+carry the two operation identifiers and a replay script.
+
+Strong trace prefixes distinguish dependencies needed for swapping events
+from those needed for dropping them~\cite{strong}. Farzan and
+Mathur~\cite{grain} study larger sequences of events that can commute while
+preserving reads-from. In our setting, commuting completions of writes to
+distinct addresses would require a proof about subsequent memory queries,
+enabled actions, and the property under observation. Moving a signal issue
+across a write issue on its source pipeline can change the signal's captured
+set even when no address conflicts. This example rules out defining
+independence solely by disjoint memory accesses. Predictive monitoring
+against pattern languages~\cite{pattern} suggests a complementary question:
+can a legal reordering expose a particular consumer using its producer before
+completion? A monitor can decide this for a given prefix from its use reports
+and completion events. Lifting that monitor to a class of reorderings
+requires an independence relation justified for this language.
+
+\section{Discussion}
+Signal completion must distinguish operations
+issued before the signal from later arrivals. A saved set answers this
+query, although the axiom leaves its representation open. Read completion
+must remain possible after the consumer returns. A unit reply and a
+scheduler-owned pending entry realize that lifetime. Changing the
+representation requires preserving which next records are legal and, for
+the executable interface, which ordered candidates and availability bits
+the policy sees.
+
+The model fixes unit and pipeline permissions, a one-bit reusable flag per
+key, and finite observations of bounded-loop programs. A counting semaphore
+would change both the flag projection language and the invariant relating
+its residual to machine state. Fairness would require a semantics of
+infinite schedules. For the finite observations studied here, the replay
+proof explains exactly where execution needs information beyond a sequence
+of scheduler actions. A return before read completion needs an early-use
+choice. A read before the first completed write to its address needs a
+compatible initial value. With those choices and the target and computation
+assumptions of Theorem~2, a script can stop at the observed prefix with
+its outstanding operations intact.
+
+\section*{AI Use}
+OpenAI Codex assisted in inspecting the Rocq statements and implementations,
+constructing and running the differential check, exhaustive enumeration
+and policy-threshold experiments, assembling and
+checking the supplementary sources, and drafting the manuscript.
+
+\clearpage
+\section*{Data-Availability Statement}
+The accompanying anonymous source archive contains the Rocq specification,
+proofs, extraction entry point, native OCaml implementation, differential
+tests, schedule enumeration, and build instructions. Reported executions use software models
+and synthetic tile inputs. The archive includes no device measurements.
+Participation in the separate artifact-evaluation process is undecided.
+
+\bibliographystyle{ACM-Reference-Format}
+\bibliography{references}
+\end{document}

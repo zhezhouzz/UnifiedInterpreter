@@ -1,0 +1,298 @@
+\documentclass[UTF8,a4paper,11pt,fontset=none]{ctexart}
+\usepackage[left=24mm,right=24mm,top=22mm,bottom=22mm,headheight=15pt,headsep=6mm,footskip=10mm]{geometry}
+\usepackage{amsmath,amssymb,booktabs,tabularx,array,xcolor,fancyhdr}
+\usepackage[unicode,bookmarksnumbered,colorlinks]{hyperref}
+
+\setCJKmainfont{Noto Serif CJK SC}
+\setCJKsansfont{Noto Sans CJK SC}
+\setCJKmonofont{Noto Sans Mono CJK SC}
+\definecolor{inkblue}{HTML}{204866}
+\definecolor{muted}{HTML}{495F6D}
+\hypersetup{linkcolor=inkblue,citecolor=inkblue,urlcolor=inkblue,
+  pdftitle={从轨迹语义到可重放的并发执行},
+  pdfsubject={Core Language 解释器的推导与 Umang Mathur 等人的并发分析方法},
+  pdflang={zh-CN},bookmarksopen=true,bookmarksopenlevel=1}
+\ctexset{
+  section={format=\raggedright\Large\sffamily\bfseries\color{inkblue},
+    beforeskip=1.0ex plus .2ex,afterskip=.65ex},
+  subsection={format=\raggedright\large\sffamily\bfseries,
+    beforeskip=1.5ex plus .2ex,afterskip=.5ex}}
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small\sffamily\color{muted}Core Language}
+\fancyhead[R]{\small\sffamily\color{muted}轨迹语义与并发分析}
+\fancyfoot[C]{\small\thepage}
+\renewcommand{\headrulewidth}{.3pt}
+\fancypagestyle{opening}{\fancyhf{}\fancyfoot[C]{\small\thepage}\renewcommand{\headrulewidth}{0pt}}
+\setlength{\parskip}{.36em}
+\setlength{\parindent}{0pt}
+\setlength{\emergencystretch}{1.5em}
+\renewcommand{\arraystretch}{1.27}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcommand{\id}[1]{\texttt{\detokenize{#1}}}
+\newcommand{\event}[1]{\mathsf{#1}}
+\newcommand{\loc}[1]{{\small\color{muted}#1}}
+\newcommand{\src}[2]{\nolinkurl{#1}，第~#2~行}
+\newcommand{\lit}[2]{\href{#1}{\textit{#2}}}
+\raggedbottom
+
+\begin{document}
+\thispagestyle{opening}
+{\LARGE\sffamily\bfseries\color{inkblue}从轨迹语义到可重放的并发执行\par}
+\vspace{.35em}
+{\large Core Language 解释器的推导与 Umang Mathur 等人的并发分析方法\par}
+\vspace{.2em}
+{\small\color{muted}UnifiedInterpreter \enspace/\enspace
+ \id{feat/derived-interpreter} \enspace/\enspace 提交 \id{deca914}\par}
+\vspace{.55em}
+
+\section{哪些事件可以在此刻发生？}
+一条异步读取产生两个事件。$\event{ReadStart}_r(a)$ 表示操作 \(r\) 开始读取地址 \(a\)，
+$\event{ReadEnd}_r(v)$ 表示它完成读取并得到 \(v\)。仅含发起事件的序列已经可以是
+合法前缀。因此，解释器必须能暂停在两者之间，让其他分支发起指令或让其他操作完成。
+
+\subsection{候选前缀与合法前缀}
+设 \(P\) 是带有操作编号的程序，\(t\) 是事件标识符序列，\(\kappa\) 将标识符解释为
+事件记录。实际观察到的记录序列为 \(\tau=\operatorname{map}(\kappa,t)\)。
+候选见证包含程序生成的无重复事件列表 \(E\)、它的一个排列 \(E'\)，以及实际的操作数
+取值记录 \(U\)，满足 \(\tau\) 是 \(E'\) 的前缀。使用同一份 \(U\)，
+\id{trace_semantics} 再要求同步公理、已完成异步结果的取值约束和内存历史约束均成立。
+\id{program_semantics} 还检查源程序良构性、操作标注和目标设备的访问权限。
+
+\subsection{从全局约束得到逐步检查}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{.23\linewidth}Y@{}}
+\toprule
+\textbf{规范约束} & \textbf{解释器怎样决定下一步} \\
+\midrule
+A1、A2\newline 发起与完成 &
+每个分支的游标给出下一条指令。\id{ActIssue j} 发起分支 \(j\) 的指令，并将
+异步操作登记到 \id{sync_inflight}。\id{ActFinish o} 可以在此后单独完成操作 \(o\)。等待标志的分支在等待结束后继续。\\
+A3\newline 设置标志前的操作 &
+\id{SetFlagStart} 记录来源流水线上此刻尚未完成的操作。只有这些操作全部完成，才允许相应的 \id{SetFlagEnd}。\\
+A4、A5\newline 标志和流水线 &
+每个（来源流水线，目标流水线，标志）上的完成事件按设置、等待交替。
+\id{WaitFlagStart} 阻止目标流水线上后续操作发起，直到 \id{WaitFlagEnd} 消费标志并解除阻塞。\\
+内存与异步结果 &
+\id{WriteEnd} 使写入可见。\id{ReadEnd} 取得同一地址最近一次已完成写入的值。
+\id{ReadEnd} 和 \id{ComputeEnd} 都将结果按操作编号登记，供之后使用。\\
+\bottomrule
+\end{tabularx}
+
+这些操作表和转移条件由开发者针对 A1--A5 编写。其正确性来自自动机与公理语义的
+双向证明。如果增加一种同步原语，需要说明它对合法前缀的约束、解释器要保存哪些历史
+信息，并证明更新后的转移与规范对应。
+
+\loc{规范见 \src{rocq/CoreLanguage/Axiomatic/TraceSemantics.v}{53、133、191、222、269}。
+状态定义见 \src{rocq/CoreLanguage/Derived/Automaton.v}{136--172}，
+标志和完成事件的处理见同目录 \src{Handlers.v}{264--369}。}
+
+\newpage
+\section{分支发出效应，调度器选择完成时机}
+\id{refocus} 执行循环展开、别名替换和选择等不产生事件的步骤，直到遇到下一条会
+产生事件的指令。它同时维护 \(\mathit{op\_id}=(\mathit{tid},\mathit{path})\)，即分支编号与
+展开后的语法路径。不同迭代中的操作由此取得不同编号，同一次动态操作在不同调度中
+仍可识别。操作编号和程序顺序的保持性由 \id{refocus_preserves_ops_and_po} 给出。
+
+\subsection{一次读取的分支指称}
+{\raggedright
+\id{denote_branch} 把读取指令表示为 \id{Free.Trigger}，其中保存请求与收到回复后要执行的续体。
+发起时，\id{handle_core_effect} 处理 \id{EIssueRead}，登记地址并返回类型为 \id{unit} 的回复。
+续体随即将源程序的变量绑定为 \id{Async o}。\par
+完成时，调度器选择动作 \mbox{\id{ActFinish o}}。\id{handle_finish_effect} 查询内存，
+产生 \id{ReadEnd} 并登记值。调度策略决定操作时机，\id{choice_policy} 决定提前使用结果
+或读取尚未写入的地址时如何取值。\par}
+
+例如，程序从地址 \(10\) 发起读取，随即返回该变量。仓库给出了如下合法执行，
+其中 \(r\) 表示读取操作，\(c\) 表示返回指令。
+\[
+  \event{ReadStart}_r(10)
+  \quad\longrightarrow\quad \event{Return}_c(777)
+  \quad\longrightarrow\quad \event{ReadEnd}_r(7).
+\]
+在中间一步，允许提前取值的策略为消费者提供 \(777\)。最后一步取得的内存值为 \(7\)。
+严格策略在同一中间步骤报告 \id{ErrEarlyAsyncUse}。如果预测器将每个生产者的完成
+都设为消费者发起的前提，就会遗漏这条合法轨迹。
+
+\subsection{Rocq 证明了哪些对应关系？}
+\textbf{关系自动机。} \id{automaton_iff_program_semantics} 固定目标配置、计算模型和事件索引方式。令
+\(\mathcal T(P)\) 表示良构程序 \(P\) 的合法有限事件记录序列。对任意 \(\tau\)，
+\[
+  \tau\in\mathcal T(P)
+  \quad\Longleftrightarrow\quad
+  \text{存在预算和一段从初始状态出发的有限 \id{auto_steps}，恰好产生 \(\tau\)。}
+\]
+\textbf{可执行解释器。} \id{derived_interpreter_sound} 对任意调度策略保证，
+一阶解释器成功返回的事件序列都属于 \(\mathcal T(P)\)。
+\id{derived_interpreter_complete} 要求目标判定器完备、可执行计算覆盖规范允许的结果，且初始内存
+与 \(\tau\) 一致。在这些前提下，\textbf{对每条}合法 \(\tau\)，\textbf{存在}取值策略、
+调度脚本和预算，使运行成功且 \(\id{rr_events}=\tau\)。脚本用尽即可停在该前缀。
+
+\textbf{两种 Rocq 实现。} 给定同一程序和策略，两种解释器在下列预算条件下返回
+相同的 \id{result}，其中也包括错误值。
+\[
+  \id{refocus_budget}\geq 1,\qquad \id{branch_fuel}\geq\id{step_fuel}.
+\]
+这条等式由 \id{free_and_derived_equivalent} 证明，比较的是 Free 解释器和一阶解释器两个 Rocq 函数。
+
+\loc{分支与实例见 \src{rocq/CoreLanguage/Derived/CoreEffects.v}{37--88}、
+同目录 \src{DerivedExamples.v}{672--701}。定理见同目录
+\src{Completeness.v}{2545、2988}、\src{Soundness.v}{3989} 和 \src{Handlers.v}{1641}。}
+
+\newpage
+\section{可执行实现的三个边界}
+\subsection{同一地址的两次初始读取}
+设地址 \(a\) 尚无已完成写入。两次读取 \(r_1,r_2\) 在此时先后完成，
+按 \id{memory_history} 的定义，\(r_1\) 可以取得 \(0\)，\(r_2\) 可以取得 \(1\)。
+解释器通过 \id{pick_uninit_mem} 决定读值，该函数只接受地址参数。
+要原样重放，固定的初始内存函数必须同时满足
+\[
+  \mathit{init\_mem}(a)=\mathsf{Some}(0)
+  \qquad\text{和}\qquad
+  \mathit{init\_mem}(a)=\mathsf{Some}(1).
+\]
+这两个条件不能同时成立。这解释了为何关系自动机的等价定理覆盖此例，而可执行重放定理
+需要 \id{init_mem_consistent}。见 \src{rocq/CoreLanguage/Derived/Completeness.v}{2921}。
+
+\subsection{Issue \#316 的地址选择与读取来源}
+模型中，MTE2 从输入地址读出数据，写入按迭代奇偶选择的缓冲区 \(A\) 或 \(B\)。
+Vector 从该缓冲区读取、执行异步计算、写回输出，再通知 MTE2 缓冲区可以复用。
+第 \(i\) 轮与第 \(i+2\) 轮使用同一缓冲区。
+
+\begin{center}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+\textbf{三次迭代的调度} & \textbf{事件数} & \textbf{同时在途的最大数量} & \textbf{结束时在途数量}\\
+\midrule
+串行优先 & 125 & 2 & 0\\
+重叠轮转 & 125 & 6 & 0\\
+\bottomrule
+\end{tabular}
+\end{center}
+两条执行中，三个输出块的首元素均为 \(101,102,103\)。另一个定理
+\id{issue316_iteration_address} 对任意合法轨迹证明已经观察到的第 \(i\) 次访问选择了
+规定地址。若要判定该读取取得第 \(i\) 轮写入的数据，还需要确定同一地址上最近完成的
+写入属于哪一轮。见 \src{rocq/CoreLanguage/Axiomatic/Issue316Safety.v}{562}。
+
+\subsection{原生 OCaml 与提取实现的调度差异}
+Rocq 提取生成的一阶解释器与单独编写的 OCaml 5 \id{Effect.Deep} 运行时采用不同的
+动作探测方法。仓库中的交叉测试通过，包括两条 \#316 调度和 H5 事件记录检查。
+另外，对已有的良构程序 \id{loop_alloc_prog} 使用 \id{serialized_policy}、
+\(\id{step_fuel}=20\)，可以复现以下结果。
+
+\begin{center}
+\begin{tabular}{@{}cll@{}}
+\toprule
+\id{refocus_budget} & \textbf{Rocq 提取实现} & \textbf{原生 \id{Effect.Deep}}\\
+\midrule
+2 & \id{ErrDeadlocked} & \id{Err_refocus_stuck 0}\\
+16 & 成功 & 成功\\
+\bottomrule
+\end{tabular}
+\end{center}
+提取实现试算完整一步，包含推进到下一条事件指令。原生 \id{probe_issue} 检查当前效应请求，
+选中该动作后才恢复一次性续体，随后发现推进预算不足。任何依据可执行动作集合进行的搜索都需要明确采用哪一种判定。
+
+\loc{交叉测试见 \src{test/test_derived_interpreter.ml}{153、242、321}，原生调度逻辑见
+\src{lib/core_interpreter.ml}{784--823}。对该提交运行的 \id{rocqchk} 通过，
+\id{ProofAudit.v} 所查的 20 项定理均返回 \id{Closed under the global context}。}
+
+\newpage
+\section{从一条执行寻找可重放的竞争见证}
+分支通过 refocusing、续体和 Free Monad 建立从轨迹规范到解释器的对应。
+Mathur 与合作者从一条已知执行 \(\sigma\) 出发，利用其中的读写和同步关系，
+寻找另一条能暴露错误的执行 \(\rho\)。在本分支中，可以把算法产生的候选转换为调度脚本，
+由提取解释器从源程序重放。
+
+\subsection{用 reads-from 检查双缓冲读到了哪次写入}
+Wolff、Mathur 等人的 Reads-From Fuzzer（RFF）将新观察到的读写配对用于调度
+反馈，通过要求或排除特定配对来探索其他执行 \cite{rff}。设 \(\mathit{rf}_{\tau}(r)\)
+表示在轨迹 \(\tau\) 中读取 \(r\) 实际观察到的写操作编号。即使两次写入的数据相同，
+它们也有不同编号。因此，\(\mathit{rf}\) 能区分只比较输出值时无法区分的执行。
+
+对 Core Language 可以从 \id{rr_events} 恢复这项信息。处理 \id{WriteStart} 时按操作编号
+记下地址，在 \id{WriteEnd} 时把该编号登记为此地址最近完成的写入。处理 \id{ReadEnd} 时，
+从配对的 \id{ReadStart} 找到地址，再查询最近完成的写入。如果该地址还没有写入，
+则记录读取初始内存。\id{rr_uses} 给出消费者、操作数位置、异步生产者和实际使用值，
+这份记录可以直接用于检查提前使用结果。
+
+对 \#316，记 \(R_i\) 为第 \(i\) 轮 Vector 从缓冲区的读取，\(W_j\) 为第 \(j\) 轮
+MTE2 对缓冲区的写入，\(N\) 为迭代次数。跨轮覆盖的一个具体查询为
+\[
+  \exists\,\tau\in\mathcal T(P),\quad
+  \exists\,i\in\mathbb N,\qquad i+2<N\ \land\ \mathit{rf}_{\tau}(R_i)=W_{i+2}.
+\]
+一次阳性报告应给出 \(i\)、缓冲区地址、两个动态操作编号以及可以重放的脚本和取值。
+若未找到见证，结论取决于搜索实际覆盖的调度范围。
+
+\subsection{从一条正常执行预测两个相反的完成顺序}
+Mathur、Pavlogiannis 和 Viswanathan 给定两个冲突访问，寻找一个使两者同时可以
+执行的重排前缀。对保留的事件，重排维持线程顺序和读取来源，并维持同一把锁上
+各次获取操作的相对顺序。算法对该类竞争具有健全性和完备性 \cite{syncp}。
+Ang 和 Mathur 的强轨迹前缀对交换和删除设定不同条件。交换保留事件时要遵守强、弱两类依赖。
+删除一个事件时，若后面仍有与之强依赖的事件，就不能直接删除 \cite{strong}。
+
+迁移到 NPU 时，候选前缀还需要满足异步发起与完成的配对、A3 在设置标志时记录的前驱、
+A4 的标志消费顺序和 A5 的阻塞区间。可复用 \id{scheduler} 分支
+\id{lib/bug_traces.mli} 中 \id{race_witness} 的输出形式。固定输入与同一对动态冲突访问
+\(x,y\)，分别生成脚本，重放得到两条合法前缀 \(\tau_1,\tau_2\)。用 \(<_{\tau}\) 表示
+事件在 \(\tau\) 中的先后，两份见证应满足
+\[
+  \event{End}_x <_{\tau_1} \event{End}_y
+  \qquad\text{且}\qquad
+  \event{End}_y <_{\tau_2} \event{End}_x .
+\]
+已保留的前缀读取要检查其来源。正在交换的冲突读取应按新的完成顺序重新计算来源，
+以便观察顺序改变后读到了哪次写入。
+
+\newpage
+\section{约简调度与检查事件模式}
+\subsection{为动作交换证明条件}
+Farzan 和 Mathur 研究在等价执行中两个指定事件能否颠倒次序。在一般的 reads-from
+等价下，即使只回答这个问题，流式算法也有线性空间下界。论文进一步研究
+\emph{grain}，即可以作为整体交换的事件序列，并刻画保持读取来源所需的条件
+\cite{grain}。
+
+在本分支中，可以直接对一阶转移 \id{auto_step} 提出交换引理。例如，两个均在执行的普通
+写操作 \(w_1,w_2\) 写入不同地址。要让搜索器只探索一种完成顺序，需要证明
+\(\event{WriteEnd}_{w_1};\event{WriteEnd}_{w_2}\) 和反向顺序均可执行，
+而且得到的状态在后续内存查询、动作可执行性及当前待检查性质上等价。
+两次写入会以不同次序出现在历史列表中，所以证明时应比较查询结果。若性质观察的正是
+两个完成事件的先后，搜索器还须保留或重建两种顺序的见证。
+
+A3 给出了一对有依赖的动作。设写操作 \(w\) 与设置标志操作 \(f\) 使用同一来源流水线，
+且 \(w\) 在 \(f\) 发起时尚未完成。先发起 \(w\) 再发起 \(f\)，会将 \(w\) 记入 \(f\)
+的等待集合。交换发起顺序，\(f\) 就不会等待 \(w\)。仅检查内存地址无法识别这项依赖。
+
+\subsection{将提前使用结果写成有限前缀上的性质}
+Ang 和 Mathur 研究是否存在等价重排，使指定事件模式出现。固定字母表、模式和独立关系时，
+对论文定义的模式语言及其推广，可以使用相对于轨迹长度的线性时间和常数空间进行预测检查
+\cite{pattern}。对于本语言，指定生产者 \(p\) 和消费者 \(c\) 后，可以在扫描到
+\(\event{Start}_c\) 时判定提前使用结果的条件
+\[
+  \text{\(c\) 有一条引用 \(p\) 的使用记录}
+  \quad\land\quad
+  \text{此前未出现 \(\event{End}_p\)。}
+\]
+这样即使轨迹停在消费处，也能识别第 2 节的提前使用。若 \(p\) 随后完成，还能比较
+实际使用值与完成值。对一条已知轨迹可直接扫描。把判断推广到一组重排，需要为
+Core Language 给出可交换关系并证明它保持合法性。若同时跟踪任意多个动态编号或地址，
+还需计入这些参数带来的存储开销。
+
+\begingroup
+\small
+\renewcommand{\refname}{参考文献}
+\begin{thebibliography}{9}
+\setlength{\itemsep}{.15em}\setlength{\parskip}{0pt}
+\bibitem{rff} Dylan Wolff, Shi Zheng, Gregory J. Duck, Umang Mathur, Abhik Roychoudhury.
+  \lit{https://abhikrc.com/pdf/ASPLOS24.pdf}{Greybox Fuzzing for Concurrency Testing}. ASPLOS 2024，§§3--4.
+\bibitem{syncp} Umang Mathur, Andreas Pavlogiannis, Mahesh Viswanathan.
+  \lit{https://cs.au.dk/~pavlogiannis/publications/papers/popl21b.pdf}{Optimal Prediction of Synchronization-Preserving Races}. POPL 2021，§§2、4.
+\bibitem{strong} Zhendong Ang, Umang Mathur.
+  \lit{https://arxiv.org/html/2405.10499}{Predictive Monitoring with Strong Trace Prefixes}. CAV 2024，定义 1--3.
+\bibitem{grain} Azadeh Farzan, Umang Mathur.
+  \lit{https://www.cs.toronto.edu/~azadeh/resources/papers/popl24.pdf}{Coarser Equivalences for Causal Concurrency}. POPL 2024，定理 3.1、4.2.
+\bibitem{pattern} Zhendong Ang, Umang Mathur.
+  \lit{https://arxiv.org/pdf/2310.14611}{Predictive Monitoring against Pattern Regular Languages}. POPL 2024，定理 5.1、5.2.
+\end{thebibliography}
+\endgroup
+\end{document}

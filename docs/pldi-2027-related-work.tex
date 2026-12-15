@@ -1,0 +1,220 @@
+\documentclass[11pt]{article}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,microtype}
+\usepackage[margin=1in]{geometry}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage{xcolor}
+\definecolor{inkblue}{HTML}{204C70}
+\usepackage[colorlinks=true,linkcolor=inkblue,citecolor=inkblue,urlcolor=inkblue,
+  pdftitle={Related Work: Deriving an Effect-Handler Interpreter from Trace Axioms for Asynchronous Pipelines}]{hyperref}
+\setlength{\bibsep}{.45\baselineskip}
+\newcommand{\paper}[2]{\href{#1}{\emph{#2}}}
+\begin{document}
+\begin{center}
+{\Large\bfseries Related Work\par}
+\smallskip
+{\itshape Deriving an Effect-Handler Interpreter from Trace Axioms for Asynchronous Pipelines\par}
+\end{center}
+
+\paragraph{From trace denotations to effectful computations.}
+A read in our pipeline language can outlive the branch that issued it. The trace
+specification can admit a return between the start and the end of the read.
+An interpreter that hands the branch a final value at issue has already resolved
+an ordering choice that the specification leaves open. Deriving a handler thus
+requires deciding what a request returns immediately, what the runtime remembers,
+and who can perform the next observable action.
+
+Dvir et al.~\cite{dvir} give a particularly close antecedent for the direction
+from traces to effects. Their reification function builds an algebraic term
+from a trace of shared-state transitions. A transition tests its initial store
+and installs its final store. The construction sequences these terms and takes
+a countable join to represent a set of traces. This yields a representation
+theorem for a free model and recovers Brookes's shared-variable semantics,
+whose trace sets are closed under stuttering and mumbling~\cite{brookes}.
+Our input is a source program together with a predicate on its possible event
+sequences. The handler must be able to issue the read before anyone knows which
+write will supply its value. A pending entry records the read's identity and
+address, leaving the scheduler free to complete it when a later prefix permits.
+Thus the object constructed here can execute a program incrementally even when
+the observed sequence ends with that entry still pending.
+
+Abadi and Plotkin~\cite{cooperative} relate a trace model of cooperative threads
+to an algebraic account of spawning and suspension. A source-level yield gives a
+scheduler a point at which to switch threads. In our language a branch can
+return, leaving the scheduler with a completion action and no source continuation
+for that branch. Svyatlovskiy et al.~\cite{sharedvar} use trace rewriting to
+connect compositional denotations with operational observations and establish
+full-abstraction results. Our correspondence fixes one program and asks about
+each finite sequence of identified events. Two executions that end in the same
+store may differ on whether the caller had returned when the read completed.
+
+\paragraph{From global axioms to an incremental machine.}
+Nienhuis et al.~\cite{cpp} prove an incremental operational model equivalent
+to an axiomatic model of C/C++11 concurrency. They show why adding actions
+in program order can exclude allowed executions. Our signal rule presents a
+related problem even with forward execution. Suppose a write starts, a signal
+is issued, and a second write starts on the same pipeline. Requiring an empty
+pipeline at signal completion would make the signal wait for the second write.
+The axiom mentions only operations that started before the signal. Capturing
+the outstanding dependencies at signal issue gives the completion handler
+precisely the test it needs.
+
+Godbole et al.~\cite{axiomata} study when microarchitectural ordering axioms
+can be compiled into finite-state operational models with bounded history.
+Their refinability and extensibility conditions support soundness and
+\(t\)-completeness, which requires coverage of legal linearizations within a
+specified reordering bound. Our derivation specializes the state and the
+invariants to one set of pipeline axioms. For each well-formed program, every
+legal finite prefix is reachable in the relational machine for some sufficient
+administrative budget. Executable replay further requires complete target and
+computation decisions and an initial memory compatible with the prefix. The
+budget accounts for the work of reaching the next source operation. It places
+no fixed reordering bound on the traces in the relational theorem.
+
+Ambal et al.~\cite{rdma} also encounter operations that progress independently
+of the issuing code. Their RDMA semantics connects queueing, propagation and
+completion on x86-TSO to an execution-graph specification. They mechanize the
+equivalence between two operational models and separately prove correspondence
+with the declarative model. The extra question for our handler construction
+is what a source continuation can do during that interval. It may use an
+unfinished handle, so both the time of use and the time of completion can affect
+the observed values.
+
+\paragraph{From machine transitions to handlers.}
+The functional correspondence of Ager et al.~\cite{ager} derives abstract
+machines from evaluators by transforming their representation of control.
+Danvy and Nielsen's refocusing~\cite{refocus} turns repeated plugging and
+decomposition into a direct transition to the next redex. In our construction
+the path to the next instruction also names its dynamic occurrence. Refocusing
+must preserve that name so that a later finish action can find the pending
+operation. Typed requests and replies then factor the issue transition along
+the operation/continuation boundary of algebraic handlers~\cite{handlers}.
+For a read, the reply is unit. The continuation already knows the producer's
+identity and can bind the result variable to that handle.
+
+Interaction Trees give typed events, responses and continuations a mechanized
+interpretation~\cite{itrees}. Choice Trees add internal nondeterministic
+branching~\cite{ctrees}. Chappe et al.~\cite{concurrent} use this distinction
+in an executable semantics for a concurrent subset of LLVM IR. One layer
+interleaves threads and another interprets memory events, allowing the same
+program to run under different memory models. Their construction starts with
+a compositional tree denotation of the program. In our construction the
+independently specified legal prefixes constrain where that decomposition of
+control can occur. It must be possible to finish a read after the issuing
+branch returns, so completion belongs to the scheduler and consumes the
+pending entry. Foster et al.~\cite{foster} relate executable interaction-tree
+processes to CSP's failures-divergences model, where an observer can ask which
+events a process can refuse after a trace. Our executable equivalence also
+accounts for the order in which enabled actions are offered: a policy that
+selects the first available action can distinguish two permutations of the
+same list.
+
+Ahman and Pretnar~\cite{async} separate the emission of a signal from the
+handling of an incoming interrupt and use promises to synchronize on results.
+Bundl, the core calculus of Prism~\cite{prism}, brings a related construction
+to GPU programs, using handlers for deferred computations and semaphores for
+synchronization. Its type system tracks the perspective from which code acts
+on data. Our specification exposes another observable distinction: a permissive
+early use can yield a value different from the one eventually recorded at
+read completion. The native OCaml implementation also illustrates a consequence
+of one-shot continuations~\cite{ocaml}. Inspecting a suspended request and
+determining that the interpreter can reach its successor are distinct operations.
+Their disagreement at a small refocusing budget is visible to a scheduling
+policy. The functional equivalence theorem applies to the two Rocq interpreters.
+
+\paragraph{Synchronization and buffer reuse in accelerators.}
+The double-buffer example raises two ordering questions. Has the transfer
+for this round completed when the consumer reads the slot? Can the producer
+reuse the slot while an earlier consumer is still reading it? Weft analyzes
+generations of named GPU barriers to establish producer--consumer
+synchronization~\cite{weft}. AccelSync checks happens-before coverage of
+cross-unit writes and reads on a common buffer in parameterized pipeline
+models, instantiated for Ascend and Cambricon accelerators~\cite{accelsync}.
+Sung et al.~\cite{sung} derive completion-count thresholds that enforce
+cross-engine dependencies through loops on Trainium and verify the algorithm
+by bisimulation in Lean. The same wait in our example raises a semantic
+question for an interpreter: which particular operations must already have
+finished to discharge it? The interpreter can replay a schedule and identify
+the write visible at read completion. A guarantee about the correct round
+for \emph{every} schedule of the kernel would require a separate program proof.
+
+Donaldson et al.~\cite{dma} use model checking and \(k\)-induction to verify
+absence of DMA races, including those caused by reusing a buffer with a
+transfer still pending. Recent work also examines transactions issued to
+specialized GPU units. The PTX model of Koska et al.~\cite{ptx} supports
+kernel correctness proofs involving asynchronous operations. SentryWard
+extends warp-specialized synchronization analysis to barriers that track
+in-flight transactions and uses schedule-independent ordering to check
+resource reuse~\cite{sentry}. Compilers expose the same issue at a higher
+level: Tawa uses acquire and release on asynchronous references to manage
+communication between producer and consumer warps~\cite{tawa}, and Cypress
+maps tensor tasks to pipelines that overlap data movement and
+computation~\cite{cypress}. Relating such a lowering to our semantics would
+require identifying which target events release each slot and which write
+each completed read observes.
+
+\paragraph{Replay and predictive trace analysis.}
+For a given legal prefix, our replay result constructs a script of issue and
+finish actions together with the value choices needed to reproduce it.
+Predictive analyses take an observed execution and search for another one
+with a particular property. Mathur et al.~\cite{syncp} characterize races
+reachable under synchronization-preserving reorderings. Ang and Mathur's
+strong trace prefixes permit specified reorderings and deletions~\cite{strong}.
+Our finite prefix is an ordinary initial segment of a sequence in a fixed
+order. Extending replay to strong prefixes would require justifying each
+deletion or exchange against the pipeline axioms. Farzan and Mathur show how
+larger groups of events can commute while preserving causal
+information~\cite{grain}. In our language, moving a signal issue across a write
+issue can change the signal's captured dependencies even when the signal
+performs no memory access.
+
+Read identity also matters when two rounds write the same value to a reused
+slot. A test that compares only the returned values may miss a read from
+the wrong round. Wolff et al.~\cite{rff} use reads-from information to guide
+greybox concurrency testing. Chalupa et al.~\cite{dpor} use the same
+observation to group executions for dynamic partial-order reduction. For
+our pipeline, a completed-write lookup in the event history identifies a
+write to use as a test objective. A reduction would additionally need to
+preserve the synchronization and early-use observations relevant to the
+property. Predictive monitoring against pattern regular languages~\cite{pattern}
+suggests one such objective: find a legal reordering in which a particular
+consumer uses its producer before completion. A replay script can witness
+that ordering once an analysis has found it.
+
+\clearpage
+\small
+\begin{thebibliography}{31}
+\bibitem{dvir} Y. Dvir, O. Kammar, O. Lahav, and G. Plotkin.
+\paper{https://doi.org/10.1007/978-3-031-90897-2_18}{Two-sorted algebraic decompositions of Brookes's shared-state denotational semantics}. FoSSaCS, 2025.
+\bibitem{brookes} S. Brookes. \paper{https://doi.org/10.1006/inco.1996.0056}{Full Abstraction for a Shared-Variable Parallel Language}. Information and Computation, 1996.
+\bibitem{cooperative} M. Abadi and G. Plotkin. \paper{https://doi.org/10.1145/1480881.1480887}{A Model of Cooperative Threads}. POPL, 2009.
+\bibitem{sharedvar} M. Svyatlovskiy, S. Mermelstein, and O. Lahav. \paper{https://doi.org/10.1145/3656399}{Compositional Semantics for Shared-Variable Concurrency}. PLDI, 2024.
+\bibitem{cpp} K. Nienhuis, K. Memarian, and P. Sewell. \paper{https://doi.org/10.1145/2983990.2983997}{An Operational Semantics for C/C++11 Concurrency}. OOPSLA, 2016.
+\bibitem{axiomata} A. Godbole, Y. A. Manerkar, and S. A. Seshia. \paper{https://doi.org/10.34727/2022/isbn.978-3-85448-053-2_40}{Automated Conversion of Axiomatic to Operational Models: Theory and Practice}. FMCAD, 2022.
+\bibitem{rdma} G. Ambal, B. Dongol, H. Eran, V. Klimis, O. Lahav, and A. Raad. \paper{https://doi.org/10.1145/3689781}{Semantics of Remote Direct Memory Access: Operational and Declarative Models of RDMA on TSO Architectures}. OOPSLA, 2024.
+\bibitem{ager} M. S. Ager, D. Biernacki, O. Danvy, and J. Midtgaard. \paper{https://doi.org/10.1145/888251.888254}{A Functional Correspondence between Evaluators and Abstract Machines}. PPDP, 2003.
+\bibitem{refocus} O. Danvy and L. R. Nielsen. \paper{https://www.brics.dk/RS/04/26/BRICS-RS-04-26.pdf}{Refocusing in Reduction Semantics}. BRICS Report RS-04-26, 2004.
+\bibitem{handlers} G. Plotkin and M. Pretnar. \paper{https://doi.org/10.1007/978-3-642-00590-9_7}{Handlers of Algebraic Effects}. ESOP, 2009.
+\bibitem{itrees} L. Xia, Y. Zakowski, P. He, C.-K. Hur, G. Malecha, B. C. Pierce, and S. Zdancewic. \paper{https://doi.org/10.1145/3371119}{Interaction Trees: Representing Recursive and Impure Programs in Coq}. POPL, 2020.
+\bibitem{ctrees} N. Chappe, P. He, L. Henrio, Y. Zakowski, and S. Zdancewic. \paper{https://doi.org/10.1145/3571254}{Choice Trees: Representing Nondeterministic, Recursive, and Impure Programs in Coq}. POPL, 2023.
+\bibitem{concurrent} N. Chappe, L. Henrio, and Y. Zakowski. \paper{https://doi.org/10.1145/3703595.3705890}{Monadic Interpreters for Concurrent Memory Models: Executable Semantics of a Concurrent Subset of LLVM IR}. CPP, 2025.
+\bibitem{foster} S. Foster, C.-K. Hur, and J. Woodcock. \paper{https://doi.org/10.4230/LIPIcs.CONCUR.2021.20}{Formally Verified Simulations of State-Rich Processes Using Interaction Trees in Isabelle/HOL}. CONCUR, 2021.
+\bibitem{async} D. Ahman and M. Pretnar. \paper{https://doi.org/10.1145/3434305}{Asynchronous Effects}. POPL, 2021.
+\bibitem{prism} M. Bansal, D. Sainati, J. W. Cutler, S. Amarasinghe, and J. Ragan-Kelley. \paper{https://doi.org/10.1145/3808290}{Modular GPU Programming with Typed Perspectives}. PLDI, 2026.
+\bibitem{ocaml} K. C. Sivaramakrishnan, S. Dolan, L. White, T. Kelly, S. Jaffer, and A. Madhavapeddy. \paper{https://doi.org/10.1145/3453483.3454039}{Retrofitting Effect Handlers onto OCaml}. PLDI, 2021.
+\bibitem{weft} R. Sharma, M. Bauer, and A. Aiken. \paper{https://doi.org/10.1145/2737924.2737962}{Verification of Producer-Consumer Synchronization in GPU Programs}. PLDI, 2015.
+\bibitem{accelsync} H. An, R. Wang, and D. Qian. \paper{https://arxiv.org/abs/2605.07881}{AccelSync: Verifying Synchronization Coverage in Accelerator Pipeline Programs}. arXiv:2605.07881, 2026.
+\bibitem{sung} C. Sung, N. V. Shyamsunder, H. Zhang, D. Kroening, and J. Choi. \paper{https://arxiv.org/abs/2608.13757}{A Barrier-Free Synchronization Algorithm for Multi-Engine AI Accelerators}. arXiv:2608.13757, 2026. To appear at CGO 2027.
+\bibitem{dma} A. F. Donaldson, D. Kroening, and P. R\"ummer. \paper{https://www.kroening.com/papers/fmsd2011-cellmc.pdf}{Automatic Analysis of DMA Races Using Model Checking and \(k\)-Induction}. Formal Methods in System Design, 2011.
+\bibitem{ptx} L. Koska, T. Koska, and B. Koska. \paper{https://arxiv.org/abs/2611.04447}{Formalizing PTX in Lean to Prove GPU Kernel Correctness}. arXiv:2611.04447, 2026.
+\bibitem{sentry} M. Wu, S. Vennam, S. Mell, Z. Zhou, A. Kadam, X. Cheng, F. Costa, A. Aiken, O. Padon, and Z. Jia. \paper{https://arxiv.org/abs/2611.33817}{SentryWard: Formal Verification of Warp-Specialized GPU Kernels}. arXiv:2611.33817, 2026.
+\bibitem{tawa} H. Chen, B. Fan, A. Collins, B. Hagedorn, E. Gaburov, M. Masuda, M. Brookhart, C. Sullivan, J. Knight, Z. Zhang, and V. Grover. \paper{https://doi.org/10.1109/CGO68049.2026.11394849}{Tawa: Automatic Warp Specialization for Modern GPUs with Asynchronous References}. CGO, 2026.
+\bibitem{cypress} R. Yadav, M. Garland, A. Aiken, and M. Bauer. \paper{https://doi.org/10.1145/3729262}{Task-Based Tensor Computations on Modern GPUs}. PLDI, 2025.
+\bibitem{syncp} U. Mathur, A. Pavlogiannis, and M. Viswanathan. \paper{https://doi.org/10.1145/3434317}{Optimal Prediction of Synchronization-Preserving Races}. POPL, 2021.
+\bibitem{strong} Z. Ang and U. Mathur. \paper{https://doi.org/10.1007/978-3-031-65630-9_9}{Predictive Monitoring with Strong Trace Prefixes}. CAV, 2024.
+\bibitem{grain} A. Farzan and U. Mathur. \paper{https://doi.org/10.1145/3632873}{Coarser Equivalences for Causal Concurrency}. POPL, 2024.
+\bibitem{rff} D. Wolff, Z. Shi, G. J. Duck, U. Mathur, and A. Roychoudhury. \paper{https://doi.org/10.1145/3620665.3640389}{Greybox Fuzzing for Concurrency Testing}. ASPLOS, 2024.
+\bibitem{dpor} M. Chalupa, K. Chatterjee, A. Pavlogiannis, N. Sinha, and K. Vaidya. \paper{https://doi.org/10.1145/3158119}{Data-Centric Dynamic Partial Order Reduction}. POPL, 2018.
+\bibitem{pattern} Z. Ang and U. Mathur. \paper{https://doi.org/10.1145/3632915}{Predictive Monitoring against Pattern Regular Languages}. POPL, 2024.
+\end{thebibliography}
+\end{document}
