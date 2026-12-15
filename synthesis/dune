@@ -1,3 +1,9 @@
 (library
  (name native_handler)
+ (modules native_handler)
  (libraries extracted_semantics))
+
+(executable
+ (name compare_mealy)
+ (modules compare_mealy)
+ (libraries extracted_semantics yojson))

@@ -38,3 +38,5 @@ dune build @all
 cmp "$build/Extraction/axiom_handlers.ml" _build/default/extracted/axiom_handlers.ml
 cmp "$build/Extraction/axiom_handlers.mli" _build/default/extracted/axiom_handlers.mli
 dune runtest test --force
+dune exec synthesis/compare_mealy.exe >"$build/mealy.json"
+python3 scripts/check_mealy.py "$build/mealy.json"
