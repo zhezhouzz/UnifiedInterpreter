@@ -1,5 +1,5 @@
 From Stdlib Require Import List Bool PeanoNat.
-From UnifiedInterpreter.CoreLanguage.Synthesis Require Export FIFO.
+From UnifiedInterpreter.CoreLanguage.Synthesis Require Export FIFO Observation.
 Import ListNotations.
 Set Implicit Arguments.
 
@@ -67,6 +67,18 @@ Example minimum_feedback :
   form (types (best_gate reply_price) first) = Constant 1 /\
   In (Latest Any 0) (cells (best_gate reply_price)).
 Proof. vm_compute; repeat split; auto. Qed.
+Example strict_observation_gap :
+  cost reply_price (optimal_for reply_price gated select_program opaque) = 2 /\
+  cost reply_price (optimal_for reply_price gated select_program finished) = 7 /\
+  varying (form (types (config (compile_for reply_price gated select_program finished)) first)) = true.
+Proof. vm_compute; repeat split. Qed.
+Theorem strict_lower_bound z f :
+  candidate gated select_program z -> faithful gated select_program finished (build z) f ->
+  7 <= cost reply_price z.
+Proof.
+  intros H Hf. rewrite <- (proj1 (proj2 strict_observation_gap)).
+  eapply minimum_faithful; eassumption.
+Qed.
 
 (* 增加一个表面上有用的寄存器，会引入对其子查询的更新义务。 *)
 Definition notice := issue remote 0.
@@ -107,6 +119,10 @@ Qed.
 Example anticipation :
   boundary (types (derive_layout state_price echo select_program) first) = Split /\
   length (cells (derive_layout state_price echo select_program)) = 1.
+Proof. vm_compute. split; reflexivity. Qed.
+Example anticipation_faithful :
+  boundary (types (config (compile_for state_price echo select_program precise_cursor)) first) = Split /\
+  cost state_price (optimal_for state_price echo select_program precise_cursor) = 9.
 Proof. vm_compute. split; reflexivity. Qed.
 Definition blocked_pair := Theory [q0;end0;next] [barrier first (Is second)].
 Definition wait_api k := Plan [(first,Desc (Constant 0) k);(second,Desc (Constant 0) Atomic)] [].

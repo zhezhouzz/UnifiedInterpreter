@@ -8,6 +8,7 @@ Extraction "axiom_handlers.ml"
   admitted domain reachable menu early mode derive interface values
   execute replay first_enabled script reference run probe commit start
   basis static_api static_types specialize_circuit streaming
+  opaque finished precise_cursor conforms optimal_for compile_for
   initial_choice direct plans build cost weighted best generate launch
   diagnose assemble entry sample offer outcomes drive adapt recorded
   width fanout certificate instruction

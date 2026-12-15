@@ -98,6 +98,18 @@ let check_schedule () =
   let so = validate_generate "gated/state" gated select_program state_price in
   let ro = validate_generate "gated/reply" gated select_program reply_price in
   check (so.config.cells = [] && (types ro.config first).form = Constant 1) "reply tradeoff";
+  List.iter (fun (see,expected) ->
+    let g = compile_for reply_price gated select_program see in
+    let z = optimal_for reply_price gated select_program see in
+    check (cost reply_price z = expected) "observation optimum";
+    check (conforms gated select_program see (fst z)) "observation lost";
+    List.iter (fun t ->
+      let recoded = List.map (route g.config) t in
+      check (see (position (after select_program t 0)) =
+             see (position (after select_program recoded 0))) "cursor";
+      compare_all "observed" gated select_program g script (len t + 1) t)
+      (domain gated select_program))
+    [opaque,2;finished,7;precise_cursor,7];
   let anticipates = validate_generate "echo/state" echo select_program state_price in
   check ((types anticipates.config first).boundary = Split && mode echo select_program first = Await)
     "boundary tradeoff";

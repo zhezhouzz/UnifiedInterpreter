@@ -85,6 +85,7 @@ CoreLanguage/Synthesis/Conflicts.v
 CoreLanguage/Synthesis/Optimize.v
 CoreLanguage/Synthesis/Canonical.v
 CoreLanguage/Synthesis/Synthesis.v
+CoreLanguage/Synthesis/Observation.v
 CoreLanguage/Synthesis/Schedule.v
 CoreLanguage/Synthesis/Structural.v
 CoreLanguage/Synthesis/Protocols.v

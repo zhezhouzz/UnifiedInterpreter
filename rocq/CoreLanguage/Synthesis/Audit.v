@@ -34,6 +34,13 @@ Print Assumptions designs_exact.
 Print Assumptions best_valid.
 Print Assumptions optimal_synthesis.
 Print Assumptions generated_language.
+Print Assumptions local_cursor.
+Print Assumptions faithful_iff.
+Print Assumptions observable_synthesis.
+Print Assumptions observation_monotone.
+Print Assumptions strict_lower_bound.
+Print Assumptions strict_observation_gap.
+Print Assumptions anticipation_faithful.
 Print Assumptions offer_exact.
 Print Assumptions width_minimal.
 Print Assumptions no_choice_needed.
