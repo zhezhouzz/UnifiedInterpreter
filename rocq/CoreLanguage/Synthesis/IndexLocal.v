@@ -84,18 +84,24 @@ Proof.
     apply in_prod;[exact (Hxs _ _ Ht (reachable H Ht))|].
     exact (@early_token _ _ [] mode i H Ht mode_fast).
 Qed.
+End Lower.
+
+Section Finite.
+Variable A:theory.
+Variable g:device.
+Hypothesis H:correct A g.
 Definition needed (f:thread (api g)) :=
-  exists t o x, lane o=0 /\ legal (law n b) (t++[issue o x]) /\ local g t 0=f.
+  exists t o x, lane o=0 /\ legal A (t++[issue o x]) /\ local g t 0=f.
 Lemma needed_visible f : needed f -> exists i, AxiomRun.header f = Some i.
 Proof.
   intros (t & o & x & Hj & Ht & <-). exists (site o).
   pose proof (needs H Ht) as E. now rewrite Hj in E.
 Qed.
 (* 沿着严格递减的 Free 子计算，可以排除所有可达状态都能承担合法发起的情形。 *)
-Lemma last_local (Hneed : forall t, legal (law n b) t -> needed (local g t 0)) :
+Lemma last_local (Hneed : forall t, legal A t -> needed (local g t 0)) :
   False.
 Proof.
-  assert (aux : forall c h u, legal (law n b) u ->
+  assert (aux : forall c h u, legal A u ->
             local g u 0=(h,translate (api g) 0 c) -> False).
   2:{ exact (aux (client g 0) None [] (empty_legal _) eq_refl). }
   intros c h u.
@@ -117,10 +123,22 @@ Proof.
         cbn [option_map] in G. injection G as G.
         exact (IH _ _ _ Ht (eq_sym G)).
 Qed.
+End Finite.
+Arguments needed A g _ : clear implicits.
+
+Section Lower.
+Variable n b:nat.
+Variable g:device.
+Hypothesis Hn:1<n.
+Hypothesis Hb:0<b.
+Hypothesis H:correct (law n b) g.
+Let Hpos:0<n := Nat.lt_trans _ 1 _ (Nat.lt_0_succ 0) Hn.
+Let X := width_pos b Hpos.
+Hypothesis Hd:waiting (api g) read=false.
 Definition base i := match i with 0 => [] | S v => back n b b v end.
 Definition here i := local g (base i) 0.
 Lemma base_step i : i<S n ->
-  legal (law n b) (base i) /\ needed (here i) /\
+  legal (law n b) (base i) /\ needed (law n b) g (here i) /\
   AxiomRun.header (here i) = Some (if i =? 0 then 0 else S i).
 Proof.
   intro Hi. assert (Hm : b<2*b) by lia.
@@ -146,13 +164,13 @@ Proof.
   set (modes:=map (fun i=>(memory g (front i),local g (front i) 0)) (seq 0 (2*b))).
   assert (Nm:NoDup modes).
   { apply distinguish_map;[apply seq_NoDup|]. intros i j Hi Hj E.
-    apply in_seq in Hi,Hj. injection E as E F. apply distinguishes_modes;auto;lia. }
+    apply in_seq in Hi,Hj. injection E as E F. eapply (distinguishes_modes Hn H Hd);auto;lia. }
   assert (Im:incl modes (list_prod xs rs)).
   { intros a Ha;apply in_map_iff in Ha as [i [<- Hi]]. apply in_seq in Hi.
     pose proof (front_ok Hpos (proj2 Hi)) as Ht.
     apply in_prod;[exact (M _ _ Ht (reachable H Ht))|]. apply filter_In;split.
     - exact (B _ _ Ht (reachable H Ht)).
-    - unfold test;rewrite front_head by lia. reflexivity. }
+    - unfold test;rewrite (front_head Hn H) by lia. reflexivity. }
   set (bases:=map here (seq 0 (S n))).
   assert (Nb:NoDup bases).
   { apply distinguish_map;[apply seq_NoDup|]. intros i j Hi Hj E.
@@ -177,7 +195,7 @@ Proof.
       pose proof (Nat.mul_le_mono_r _ _ (l-(n+1)) Lx);lia. }
   destruct (Nat.lt_ge_cases (2*b) (length xs * length rs)) as [G|G].
   { eapply Nat.lt_le_trans;[exact G|]. apply Nat.mul_le_mono;lia. }
-  exfalso. apply last_local. intros t Ht.
+  exfalso. apply (last_local H). intros t Ht.
   pose proof (reachable H Ht) as R.
   destruct (test (local g t 0)) eqn:Ft.
   - assert (J:incl (list_prod xs rs) modes).
@@ -226,11 +244,9 @@ Proof.
   intro F. apply (IH a). cbn [option_map] in F. injection F as F.
   rewrite F. cbn [resume_request send_value]. rewrite E. cbn [option_map]. now rewrite F.
 Qed.
-Lemma independent n b g l : 0<n -> correct (law n b) g -> local_bound (law n b) g 1 l -> 2<=l.
+Lemma tick_cost A g l : legal A ([]++[tick]) -> correct A g -> local_bound A g 1 l -> 2<=l.
 Proof.
-  intros Hn H [xs [Hl B]].
-  assert (Ht:legal (law n b) ([]++[tick])).
-  { rewrite (snoc _ Hn (empty_legal _)). left;auto. }
+  intros Ht H [xs [Hl B]].
   assert (E:local g [] 1 <> local g ([]++[tick]) 1).
   { intro F. pose proof (proj1 (next H Ht)) as G.
     change (advance (local g [] 1) (issue (Slot 1 0) (value g [] tick)) =
@@ -245,6 +261,9 @@ Proof.
   change (In (local g ([]++[tick]) 1) xs) in U. change (In (local g [] 1) xs) in W.
   destruct xs as [|x [|y ys]];cbn [length In] in *;intuition congruence || lia.
 Qed.
+
+Lemma independent n b g l : 0<n -> correct (law n b) g -> local_bound (law n b) g 1 l -> 2<=l.
+Proof. intro Hn. apply tick_cost. rewrite (snoc _ Hn (empty_legal _)). left;auto. Qed.
 
 Theorem simultaneous n b : 2<n -> 0<b ->
   (forall g m r u l p, correct (law n b) g -> private_bound (law n b) g m -> m<=2 ->

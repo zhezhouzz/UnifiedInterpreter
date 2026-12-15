@@ -6,6 +6,7 @@ From UnifiedInterpreter.CoreLanguage.Synthesis Require Import HeadGap.
 From UnifiedInterpreter.CoreLanguage.Synthesis Require Import RankedNetwork GuardedRead.
 From UnifiedInterpreter.CoreLanguage.Synthesis Require Import IndexWires.
 From UnifiedInterpreter.CoreLanguage.Synthesis Require Import Propose FoldCompression.
+From UnifiedInterpreter.CoreLanguage.Synthesis Require Import TableAxioms.
 
 Print Assumptions legal_snoc.
 Print Assumptions transition_iff.
@@ -223,6 +224,34 @@ Print Assumptions IndexWires.covered_sites.
 Print Assumptions IndexWires.required.
 Print Assumptions IndexWires.witness.
 Print Assumptions IndexWires.frontier.
+Print Assumptions IndexLaw.Table.allowed_exact.
+Print Assumptions IndexLaw.Table.snoc.
+Print Assumptions IndexLocal.last_local.
+Print Assumptions IndexLocal.tick_cost.
+Print Assumptions TableFactor.predict_at.
+Print Assumptions TableFactor.profiles_cost.
+Print Assumptions TableFactor.private_minimum.
+Print Assumptions TableFactor.factorization.
+Print Assumptions TableFactor.local_cost.
+Print Assumptions TableFactor.necessary.
+Print Assumptions TableMachine.correct_device.
+Print Assumptions TableMachine.private_cost.
+Print Assumptions TableMachine.local_cost.
+Print Assumptions TableMachine.channels.
+Print Assumptions TableBounds.boundary.
+Print Assumptions TableBounds.stable.
+Print Assumptions TableBounds.frontier.
+Print Assumptions TableCover.sound.
+Print Assumptions TableCover.complete.
+Print Assumptions TableSearch.cover_sound.
+Print Assumptions TableSearch.cover_complete.
+Print Assumptions TableSearch.sound.
+Print Assumptions TableSearch.complete.
+Print Assumptions TableSearch.exact.
+Print Assumptions TableAxioms.recover_exact.
+Print Assumptions TableAxioms.syntax.
+Print Assumptions TableAxioms.sound.
+Print Assumptions TableAxioms.exact.
 Print Assumptions FoldCompression.exact.
 Print Assumptions FoldCompression.eliminates_gap.
 Print Assumptions LocalGraph.closed.
