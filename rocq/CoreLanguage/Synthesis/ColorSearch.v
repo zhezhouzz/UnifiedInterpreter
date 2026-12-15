@@ -1,0 +1,110 @@
+From Stdlib Require Import List Bool PeanoNat Lia.
+From UnifiedInterpreter.CoreLanguage.Synthesis Require Export Constraints.
+Import ListNotations.
+Set Implicit Arguments.
+
+Module ColorSearch.
+Import Coloring Constraints.
+Definition within_budget k (xs : assignment) :=
+  forall t i, find_color xs t = Some i -> i < k.
+Lemma insert_budget k xs t i :
+  within_budget k xs -> i < k -> within_budget k ((t,i)::xs).
+Proof.
+  intros Hb Hi u j E. cbn [find_color] in E.
+  destruct (word_dec u t); [congruence|eauto].
+Qed.
+Lemma insert_extends (c : memory) xs t :
+  extends c xs -> extends c ((t,c t)::xs).
+Proof.
+  intros H u i E. cbn [find_color] in E.
+  destruct (word_dec u t); [congruence|eauto].
+Qed.
+Fixpoint color (k : nat) (rs : list clause) (ts : list word) (xs : assignment) :=
+  match ts with
+  | [] => if forallb (check_clause (read xs)) rs then Some xs else None
+  | t :: us =>
+    first_some (fun i =>
+      let ys := (t,i)::xs in
+      if forallb (possible_clause ys) rs then color k rs us ys else None) (seq 0 k)
+  end.
+Theorem color_sound k rs ts xs result :
+  within_budget k xs -> color k rs ts xs = Some result ->
+  within_budget k result /\ satisfies (read result) rs.
+Proof.
+  revert xs. induction ts as [|t us IH]; intros xs Hb H; cbn [color] in H.
+  - destruct (forallb _ _) eqn:E; [|discriminate].
+    injection H as <-. split; [exact Hb|now apply check_iff].
+  - apply first_some_yes in H as [i [Hi H]]. apply in_seq in Hi.
+    destruct (forallb _ _) eqn:E; [|discriminate].
+    eapply IH; [|eassumption]. apply insert_budget; [assumption|lia].
+Qed.
+Lemma inputs_only A p l (c d : memory) :
+  (forall t, denotes A p t -> c t = d t) ->
+  Coloring.closed A p l c -> Coloring.closed A p l d.
+Proof.
+  intros E H. rewrite closed_iff in H |- *. intros t u Ht Hu Ec Ev e.
+  rewrite <- (E _ Ht),<- (E _ Hu) in Ec. destruct (H t u Ht Hu Ec Ev e) as [He Hn].
+  split; [assumption|]. intro Ha. specialize (Hn Ha).
+  rewrite <- (E (t++[e])),<- (E (u++[e])); [assumption| |].
+  - apply (admitted_exact _ Hu). now rewrite <- He.
+  - now apply (admitted_exact _ Ht).
+Qed.
+Theorem color_complete A p l k c ts xs :
+  bounded A p k c -> Coloring.closed A p l c ->
+  (forall t, In t ts -> denotes A p t) ->
+  (forall t, denotes A p t -> In t ts \/ find_color xs t = Some (c t)) ->
+  extends c xs ->
+  exists result, color k (extract_constraints A p l) ts xs = Some result.
+Proof.
+  intros Hb Hc. revert xs. induction ts as [|t us IH]; intros xs Hv Hall Hxs; cbn [color].
+  - assert (E : forall t, denotes A p t -> c t = read xs t).
+    { intros u Hu. destruct (Hall _ Hu) as [[]|He]. unfold read. now rewrite He. }
+    rewrite (proj2 (check_iff _ _) (proj2 (Constraints.exact _ _ _ _)
+                      (@inputs_only A p l c (read xs) E Hc))).
+    eauto.
+  - destruct (first_some _ _) as [ys|] eqn:F; [eauto|].
+    assert (Hin : In (c t) (seq 0 k)).
+    { apply in_seq. specialize (Hb t (Hv t (or_introl eq_refl))); lia. }
+    pose proof (first_some_no _ _ F _ Hin) as find_none_color.
+    pose proof (insert_extends t Hxs) as Hext.
+    cbv beta zeta in find_none_color.
+    rewrite (extend_possible Hext (proj2 (Constraints.exact _ _ _ _) Hc)) in find_none_color.
+    assert (Hu : forall x, In x us -> denotes A p x) by (intros; apply Hv; now right).
+    assert (Hcover : forall x, denotes A p x -> In x us \/ find_color ((t,c t)::xs) x = Some (c x)).
+    { intros x Hx. cbn [find_color]. destruct (word_dec x t) as [->|Hne]; [now right|].
+      destruct (Hall _ Hx) as [[H|H]|H]; intuition congruence. }
+    destruct (IH _ Hu Hcover Hext) as [a Hres].
+    change (color k (extract_constraints A p l) us ((t,c t)::xs) = None) in find_none_color.
+    congruence.
+Qed.
+Definition coloring A p l k :=
+  if accepts_all A p l then color k (extract_constraints A p l) (domain A p) [] else None.
+Theorem coloring_sound A p l k xs :
+  coloring A p l k = Some xs -> legal_coloring A p l k (read xs).
+Proof.
+  unfold coloring. destruct (accepts_all _ _ _) eqn:E; [|discriminate].
+  intro H. split; [now apply accepts_exact|].
+  pose proof H as Hk. destruct k.
+  { unfold domain in Hk. destruct (length (alphabet A)); discriminate. }
+  apply color_sound in H; [|intros t i Hx; discriminate].
+  destruct H as [Hb Hc]. split; [|now apply Constraints.exact].
+  intros t Ht; unfold read. destruct (find_color _ _) eqn:Ef; [eauto|lia].
+Qed.
+Theorem coloring_complete A p l k c :
+  legal_coloring A p l k c -> exists xs, coloring A p l k = Some xs.
+Proof.
+  intros [Htot [Hb Hc]]. unfold coloring. rewrite (proj2 (accepts_exact _ _ _) Htot).
+  eapply color_complete; [exact Hb|exact Hc| | |].
+  - intros t H. now apply domain_exact.
+  - intros t H; left. now apply domain_exact.
+  - intros t i H; discriminate.
+Qed.
+Theorem decide_minimum A p l k :
+  (exists xs, coloring A p l k = Some xs) <->
+  (exists g, config g = l /\ correct A p g /\ size A p g <= k).
+Proof.
+  rewrite <- fixed_layout. split.
+  - intros [xs H]; exists (read xs). now apply coloring_sound.
+  - intros [c H]. now apply (coloring_complete H).
+Qed.
+End ColorSearch.

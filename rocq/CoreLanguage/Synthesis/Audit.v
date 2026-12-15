@@ -1,4 +1,4 @@
-From UnifiedInterpreter.CoreLanguage.Synthesis Require Import Examples CoreProjection Separation.
+From UnifiedInterpreter.CoreLanguage.Synthesis Require Import Examples CoreProjection Separation Normalize.
 
 Print Assumptions legal_snoc.
 Print Assumptions transition_iff.
@@ -46,6 +46,23 @@ Print Assumptions reply_state_bound.
 Print Assumptions await_state_bound.
 Print Assumptions states_exact.
 Print Assumptions state_minimal.
+Print Assumptions behavior_necessary.
+Print Assumptions behavior_sufficient.
+Print Assumptions scripts_complete.
+Print Assumptions snapshot_machine.
+Print Assumptions Coloring.partition_necessary.
+Print Assumptions Coloring.partition_sufficient.
+Print Assumptions Coloring.fixed_layout.
+Print Assumptions Constraints.exact.
+Print Assumptions ColorSearch.color_complete.
+Print Assumptions ColorSearch.decide_minimum.
+Print Assumptions Semantic.budget_exact.
+Print Assumptions Semantic.solve_optimal.
+Print Assumptions Semantic.synthesis_optimal.
+Print Assumptions Timing.visible_exact.
+Print Assumptions Normalize.eliminate_routing.
+Print Assumptions Normalize.state_optimal.
+Print Assumptions Normalize.language_invariant.
 Print Assumptions Echo.shape_exact.
 Print Assumptions Echo.separates.
 Print Assumptions Echo.hidden_bound.

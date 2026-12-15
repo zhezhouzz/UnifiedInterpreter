@@ -261,6 +261,7 @@ let check_projection () =
   let checks label records =
     let t = List.map (fun r -> require (Projection.erase graph r)) records in
     check (len t = 125 && len a.alphabet = 125) "Issue 316 cardinality";
+    equal_run (label ^ "/verified adapter") (Stopped,t) (require (Projection.check 3 records));
     let (status,result),secs = time (fun () -> run_script (len t + 1) t c.initial (start d p)) in
     equal_run label (Stopped,t) (status,result);
     let raw,stats = native p script (len t + 1) t in
@@ -278,9 +279,53 @@ let check_projection () =
   let e = List.find (fun e -> e.finish) t2 in
   equal_run "premature completion" (Rejected e,[]) (run d c script 2 [e] c.initial (start d p))
 
+let check_memory label a p ps =
+  let (k,g),seconds = time (fun () -> require (Normalize.minimize a p ps)) in
+  let ts = unique (domain a p) in
+  check (len (private_states a p g) = k) (label ^ " memory size");
+  let normalized = Normalize.retarget a p g in
+  let decisions = ref 0 in
+  List.iter (fun t ->
+    let m = recall g p t and fs = require (local g.config p t) in
+    check (m = recall normalized p t) (label ^ " normalization");
+    check (candidates (types g.config) g.events (observe_step g.config g.decide) m fs =
+           menu a p t) (label ^ " wrong menu");
+    equal_run label (Stopped,t) (launch g p script (len t + 1) t);
+    List.iter (fun e ->
+      let expected = if admitted a p t e then Some (recall g p (t@[e])) else None in
+      check (g.decide (key g.config m fs) e = expected) (label ^ " wrong transition");
+      incr decisions) (reject_outside::a.alphabet);
+    equal_run label (Stopped,t) (progress label (Native.launch g p script (len t+1) t))) ts;
+  List.iter (fun pi -> compare_all label a p g pi (len a.alphabet+1) ())
+    [first_enabled;use_last;always_stop;force_outside];
+  let rows = Coloring.rows a p g.config (fun t -> List.hd (recall g p t)) in
+  let total = List.fold_left (fun acc (_,edges) -> acc + len edges) 0 rows in
+  Printf.printf
+    "minimize %-16s prefixes=%d variants=%d states=%d ports=%d rows=%d edges=%d probes=%d cpu=%.4fs\n%!"
+    label (len ts) (len (Normalize.alternatives a p)) k (len ps) (len rows) total !decisions seconds;
+  k,g
+
+let check_semantic () =
+  let all a = List.map (fun o -> At o) (sites a) in
+  List.iter (fun (name,a,p) ->
+      let k,_ = check_memory name a p (all a) in
+      let k',_ = require (Semantic.synthesize a p precise_cursor (all a)) in
+      check (k = k') (name ^ " changed optimum");
+      check (Semantic.synthesize_at a p precise_cursor (all a) (plans a p) (k-1) = None)
+        (name ^ " accepted smaller budget"))
+    ["queue1",queue0 1,pair_program;"queue2",queue0 2,pair_program;
+     "gate",gated,select_program;"echo2",echo,select_program;
+     "logging",logging,notifier;"empty",{alphabet=[];laws=[]},select_program;
+     "duplicates",{gated with alphabet = q0::gated.alphabet},select_program];
+  List.iter (fun n ->
+    let a = Echo.spec n in
+    let k,g = check_memory (Printf.sprintf "echo-%d" n) a Echo.source (all a) in
+    check (k=2 && (types g.config Echo.root).boundary = Split) "semantic separation") [3;4;8;16]
+
 let () =
   check_schedule ();
   check_protocols ();
   check_separation ();
+  check_semantic ();
   check_projection ();
   print_endline "All synthesis checks passed."

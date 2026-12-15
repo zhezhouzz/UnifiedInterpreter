@@ -88,6 +88,13 @@ CoreLanguage/Synthesis/Synthesis.v
 CoreLanguage/Synthesis/Observation.v
 CoreLanguage/Synthesis/Information.v
 CoreLanguage/Synthesis/Private.v
+CoreLanguage/Synthesis/Behavior.v
+CoreLanguage/Synthesis/Partition.v
+CoreLanguage/Synthesis/Constraints.v
+CoreLanguage/Synthesis/ColorSearch.v
+CoreLanguage/Synthesis/Semantic.v
+CoreLanguage/Synthesis/Timing.v
+CoreLanguage/Synthesis/Normalize.v
 CoreLanguage/Synthesis/Eager.v
 CoreLanguage/Synthesis/Schedule.v
 CoreLanguage/Synthesis/Structural.v
