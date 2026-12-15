@@ -66,6 +66,46 @@ Definition transmit g xs q x :=
   if in_dec Nat.eq_dec v (formats g read) then index Nat.eq_dec (formats g read) v else 0.
 Definition decode f g a z := nth z (nth a (profiles f g) []) 0.
 
+(* 完成时才回复会隐藏主分支的请求。此时各个结果只能由私有状态区分。 *)
+Definition witness f v :=
+  match find (fun a=>cell f (fst a) (snd a)=?v) (domain f) with
+  | Some a=>a | None=>(0,0)
+  end.
+Lemma witness_ok f v : In v (image f) ->
+  exists i x, witness f v=(i,x) /\ i<rows f /\ x<cols f /\ cell f i x=v.
+Proof.
+  intro V. apply in_image in V as [i [x [I [X ->]]]].
+  destruct (@locate _ (fun a=>cell f (fst a) (snd a)=?cell f i x)
+    (domain f) (i,x) (proj2 (in_domain _ _ _) (conj I X)) (Nat.eqb_refl _))
+    as [[j y] [E [N F]]].
+  unfold witness;rewrite E. apply in_domain in N as [J Y]. apply Nat.eqb_eq in F.
+  exists j,y. repeat split;assumption.
+Qed.
+Theorem late f g m : bounded f -> correct (law f) g ->
+  waiting (api g) read=true -> private_bound (law f) g m -> results f<=m.
+Proof.
+  intros B C D [xs [L R]].
+  assert (V:forall i x j y, i<rows f -> x<cols f -> j<rows f -> y<cols f ->
+     observation (current g (sent i x))=observation (current g (sent j y))).
+  { intros i x j y I X J Y. apply same_view. intros [|s].
+    - exact (eq_trans (hidden C (sent_ok B I X) D) (eq_sym (hidden C (sent_ok B J Y) D))).
+    - assert (E:forall a b,a<rows f -> b<cols f -> local g (sent a b) (S s)=local g [] (S s)).
+      { intros a b A U. exact (eq_trans (change_none (S s) C (sent_ok B A U) ltac:(discriminate))
+          (@change_none _ _ [] (select a) (S s) C (front_ok B A) ltac:(discriminate))). }
+      now rewrite !E by assumption. }
+  eapply Nat.le_trans;[|exact L]. unfold results.
+  apply (distinguish_length (f:=fun v=>let '(i,x):=witness f v in memory g (sent i x))).
+  - apply NoDup_nodup.
+  - intros v w Hv Hw. destruct (witness_ok f v Hv) as [i [x [E [I [X <-]]]]].
+    destruct (witness_ok f w Hw) as [j [y [F [J [Y <-]]]]]. rewrite E,F. intro M.
+    pose proof (proj2 (menu_test _ C (sent_ok B I X)) (back_ok B I X)) as H.
+    unfold memory in M. unfold probe in H. rewrite M,(V i x j y I X J Y) in H.
+    apply (proj1 (menu_test _ C (sent_ok B J Y))) in H.
+    rewrite (snoc _ B (sent_ok B J Y)) in H. destruct H as [[G _]|H];[discriminate|].
+    change (step f [select j;ask y] (finish_read (cell f i x))) in H. now inversion H.
+  - intros v Hv. destruct (witness_ok f v Hv) as [i [x [E [I [X _]]]]]. rewrite E.
+    exact (R _ _ (sent_ok B I X) (reachable C (sent_ok B I X))).
+Qed.
 Section Necessity.
 Variable f:matrix.
 Variable g:device.

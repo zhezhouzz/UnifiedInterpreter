@@ -101,11 +101,13 @@ Definition compile A m u r l p k :=
   | Some f=>TableSearch.compile f m u r l p k
   | None=>None
   end.
-Definition meets A m u r l p k g :=
-  Messages.valid A g /\ Feedback.waiting (Messages.api g) read=false /\
+Definition budgets A m u r l p k g :=
   Messages.private_bound A g m /\ Messages.message_bound g mode u /\
   Messages.message_bound g read r /\ Messages.local_bound A g 0 l /\
   Messages.local_bound A g 1 p /\ TagBoundary.dynamic A k.
+Definition meets A m u r l p k g :=
+  Messages.valid A g /\ Feedback.waiting (Messages.api g) read=false /\
+  budgets A m u r l p k g.
 Lemma recognized A f : recognize A=Some f -> proper f /\ A=law f.
 Proof.
   unfold recognize. destruct (TableSearch.valid_table _) eqn:V;[|discriminate].
@@ -119,6 +121,18 @@ Proof.
   intro H. destruct (TableSearch.sound _ _ _ _ _ _ _ H) as [_ [T _]].
   rewrite (proj2 (recognized _ E));split;[exact T|exact (proj2 (proj1 (proj1 T)))].
 Qed.
+Theorem replay A m u r l p k g : compile A m u r l p k=Some g -> forall t,
+  Messages.launch g (TagBoundary.policy_for code TagBoundary.scripted)
+    (S (length t)) (map (TagBoundary.key code) t)=(Stopped,t) <-> legal A t.
+Proof.
+  intros H t. rewrite (proj2 (sound _ _ _ _ _ _ _ H)).
+  unfold compile in H. destruct (recognize A) as [f|] eqn:E;[|discriminate].
+  destruct (recognized _ E) as [P ->]. split.
+  - intro T. pose proof (Raw.reference_sound (TagBoundary.policy_for code TagBoundary.scripted)
+      (S (length t)) (map (TagBoundary.key code) t) (empty_legal (law f))) as J.
+    now rewrite T in J.
+  - exact (@TagBoundary.replay_from (law f) code [] t (proj2 (stable P))).
+Qed.
 Theorem exact A m u r l p k :
   (exists g,compile A m u r l p k=Some g) <->
   (exists f,proper f /\ A=law f) /\ exists g,meets A m u r l p k g.
@@ -127,5 +141,18 @@ Proof.
   - destruct (recognized _ E) as [P ->]. rewrite TableSearch.exact.
     split;[intros [_ G];split;[eauto|exact G]|intros [_ G];split;[assumption|exact G]].
   - split;[intros [g H]|intros [[f H] _]];discriminate.
+Qed.
+(* 私有状态少于结果数量时，公理和预算共同决定读取请求必须立即回复。 *)
+Theorem any_timing A f m u r l p k :
+  recognize A=Some f -> m<results f ->
+  ((exists g,compile A m u r l p k=Some g) <->
+   exists g,Messages.valid A g /\ budgets A m u r l p k g).
+Proof.
+  intros E L. rewrite exact. destruct (recognized _ E) as [P ->].
+  split.
+  - intros [_ [g [V [_ B]]]]. exists g;auto.
+  - intros [g [V B]]. split;[exists f;auto|]. exists g. split;[exact V|].
+    split;[|exact B]. destruct (Feedback.waiting (Messages.api g) read) eqn:H;[|reflexivity].
+    pose proof (late (proj1 P) (proj1 V) H (proj1 B));lia.
 Qed.
 End TableAxioms.

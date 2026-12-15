@@ -231,6 +231,7 @@ Print Assumptions IndexLocal.tick_cost.
 Print Assumptions TableFactor.predict_at.
 Print Assumptions TableFactor.profiles_cost.
 Print Assumptions TableFactor.private_minimum.
+Print Assumptions TableFactor.late.
 Print Assumptions TableFactor.factorization.
 Print Assumptions TableFactor.local_cost.
 Print Assumptions TableFactor.necessary.
@@ -251,7 +252,9 @@ Print Assumptions TableSearch.exact.
 Print Assumptions TableAxioms.recover_exact.
 Print Assumptions TableAxioms.syntax.
 Print Assumptions TableAxioms.sound.
+Print Assumptions TableAxioms.replay.
 Print Assumptions TableAxioms.exact.
+Print Assumptions TableAxioms.any_timing.
 Print Assumptions FoldCompression.exact.
 Print Assumptions FoldCompression.eliminates_gap.
 Print Assumptions LocalGraph.closed.
