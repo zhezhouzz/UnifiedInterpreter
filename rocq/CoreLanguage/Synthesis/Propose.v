@@ -1,5 +1,5 @@
 From Stdlib Require Import List Bool PeanoNat Lia.
-From UnifiedInterpreter.CoreLanguage.Synthesis Require Export LocalGraph TagBoundary.
+From UnifiedInterpreter.CoreLanguage.Synthesis Require Export ReachableGraph TagBoundary.
 Import ListNotations.
 Set Implicit Arguments.
 
@@ -55,7 +55,7 @@ Definition within A b p g :=
   forallb (MessageCheck.private_check g (memory b)) (Raw.histories A) &&
   (length (nodup port_dec (wires g)) <=? ports b) &&
   forallb (fun o=>length (formats g o) <=? messages b o) (sites A) &&
-  forallb (fun j=>cost (api g) j (fragment p j) <=? locals b j) (lanes A) &&
+  forallb (fun j=>ReachableGraph.cost A g j (fragment p j) <=? locals b j) (lanes A) &&
   (TagBoundary.capacity A <=? tags b).
 Definition compile A b p :=
   match MessageCheck.verify A (assemble A p) with
@@ -83,7 +83,7 @@ Proof.
   - intros o Ho. apply forallb_forall with (x:=o) in R;[now apply Nat.leb_le|assumption].
   - split;[|apply TagBoundary.dynamic_exact;now apply Nat.leb_le].
     intros j Hj. apply forallb_forall with (x:=j) in L;[|assumption]. apply Nat.leb_le in L.
-    destruct (@LocalGraph.size A g j (fragment p j) H ltac:(now rewrite G)) as [xs [X B]].
+    destruct (@ReachableGraph.size A g j (fragment p j) H ltac:(now rewrite G)) as [xs [X B]].
     exists xs;split;[lia|assumption].
 Qed.
 Theorem replay A b p g : compile A b p=Some g -> forall t,

@@ -5,7 +5,7 @@ From UnifiedInterpreter.CoreLanguage.Synthesis Require Import TagGraph.
 From UnifiedInterpreter.CoreLanguage.Synthesis Require Import HeadGap.
 From UnifiedInterpreter.CoreLanguage.Synthesis Require Import RankedNetwork GuardedRead.
 From UnifiedInterpreter.CoreLanguage.Synthesis Require Import IndexWires.
-From UnifiedInterpreter.CoreLanguage.Synthesis Require Import Propose.
+From UnifiedInterpreter.CoreLanguage.Synthesis Require Import Propose FoldCompression.
 
 Print Assumptions legal_snoc.
 Print Assumptions transition_iff.
@@ -220,9 +220,15 @@ Print Assumptions IndexSchedule.static_exact.
 Print Assumptions IndexWires.required.
 Print Assumptions IndexWires.witness.
 Print Assumptions IndexWires.frontier.
+Print Assumptions FoldCompression.exact.
+Print Assumptions FoldCompression.eliminates_gap.
 Print Assumptions LocalGraph.closed.
 Print Assumptions LocalGraph.advance_in.
 Print Assumptions LocalGraph.size.
+Print Assumptions ReachableGraph.next_node.
+Print Assumptions ReachableGraph.aligned.
+Print Assumptions ReachableGraph.size.
+Print Assumptions ReachableGraph.tighter.
 Print Assumptions Propose.sound.
 Print Assumptions Propose.replay.
 Print Assumptions hidden_payload.

@@ -67,7 +67,7 @@ def demands(events, menus, waiting, lanes):
     return required
 
 
-def solve(case, events, menus, waiting):
+def solve(case, events, menus, waiting, *, extra):
     held = locks(events, menus, waiting)
     if held is None:
         return None
@@ -78,7 +78,16 @@ def solve(case, events, menus, waiting):
     required = demands(events, menus, waiting, lanes)
     if required is None:
         return None
-    ports = [("at", o) for o in sites] + [("busy", j) for j in lanes]
+    names = {j: sorted(i for k, i in sites if k == j) for j in lanes}
+    # 可达的附加请求位置数受分支状态数限制。额外端口不加入事件字母表。
+    observable = sites.copy()
+    for j in lanes:
+        first = max(names[j]) + 1
+        size = counts[j] if extra else 1
+        names[j].extend(range(first, first + size))
+        if extra:
+            observable.extend((j, i) for i in range(first, first + min(case["ports"], size)))
+    ports = [("at", o) for o in observable] + [("busy", j) for j in lanes]
     solver = z3.Solver()
     selected = [z3.Bool(f"enabled_{p}") for p in range(len(ports))]
     solver.add(z3.Sum([z3.If(v, 1, 0) for v in selected]) <= case["ports"])
@@ -90,21 +99,20 @@ def solve(case, events, menus, waiting):
     states = {t: z3.Int(f"m{i}") for i, t in enumerate(menus)}
     solver.add(states[()] == 0)
     local = {(): {}}
+    stop = {j: z3.Bool(f"stop{j}") for j in lanes}
+    parked = {}
     # 正编号代表 Invoke，编号 0 对应 Halt。每次反馈都沿有向无环图恢复。
     for j in lanes:
         n = counts[j]
-        names = sorted(i for k, i in sites if k == j)
         root = z3.Int(f"root{j}")
         local[()][j] = root
-        solver.add(root >= 0, root < n, label(j, 0) == -1)
-        parked = []
-        for s in range(1, n):
+        solver.add(root >= 0, root <= n, label(j, 0) == -1)
+        for s in range(1, n + 1):
             head = label(j, s)
-            solver.add(z3.Or([head == i for i in names + [max(names) + 1]]))
-            for k, i in waiting:
-                if k == j:
-                    parked.append(z3.If(z3.And(s <= root, head == i), 1, 0))
-        solver.add(root + 1 + z3.Sum(parked) <= n)
+            solver.add(z3.Or([head == i for i in names[j]]))
+            parked[j, s] = z3.Bool(f"parked{j}_{s}")
+        occupied = [z3.If(parked[j, s], 1, 0) for s in range(1, n + 1)]
+        solver.add(root + z3.If(stop[j], 1, 0) + z3.Sum(occupied) <= n)
 
     patterns = {}
     observations = {}
@@ -117,6 +125,11 @@ def solve(case, events, menus, waiting):
         solver.add(m >= 0, m < case["states"])
         heads = {}
         for j in lanes:
+            if j in held[t]:
+                for s in range(1, counts[j] + 1):
+                    solver.add(z3.Implies(local[t][j] == s, parked[j, s]))
+            else:
+                solver.add(z3.Implies(local[t][j] == 0, stop[j]))
             if j in required[t]:
                 head = z3.IntVal(required[t][j])
                 solver.add(label(j, local[t][j]) == head)
@@ -136,7 +149,7 @@ def solve(case, events, menus, waiting):
         for e in menu:
             u = t + (e,)
             site, finish, _ = events[e]
-            j, i = site
+            j = site[0]
             cur = local[t][j]
             solver.add(transition(m, view, e) == states[u])
             local[u] = local[t].copy()
@@ -244,11 +257,12 @@ def synthesize(case):
     if product is not None:
         return product
     paired = sorted({o for o, f, _ in events if f})
-    for k in range(len(paired) + 1):
-        for mask in itertools.combinations(paired, k):
-            result = solve(case, events, menus, mask)
-            if result is not None:
-                return result
+    for extra in (False, True):
+        for k in range(len(paired) + 1):
+            for mask in itertools.combinations(paired, k):
+                result = solve(case, events, menus, mask, extra=extra)
+                if result is not None:
+                    return result
     return None
 
 

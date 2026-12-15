@@ -141,7 +141,9 @@ CoreLanguage/Synthesis/IndexCost.v
 CoreLanguage/Synthesis/IndexLocal.v
 CoreLanguage/Synthesis/IndexSchedule.v
 CoreLanguage/Synthesis/IndexWires.v
+CoreLanguage/Synthesis/FoldCompression.v
 CoreLanguage/Synthesis/LocalGraph.v
+CoreLanguage/Synthesis/ReachableGraph.v
 CoreLanguage/Synthesis/Propose.v
 CoreLanguage/Synthesis/Flags.v
 CoreLanguage/Synthesis/FIFO.v

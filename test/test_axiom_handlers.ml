@@ -455,6 +455,19 @@ let check_frontier () =
       [t;u;u @ [issue {lane=0;site=1+v} 0]]) xs in
     check (unique (Raw.histories a) = unique expected) "folded replies";
     check (unique (AxiomSynthesis.options a) = [[];[Echo.root]]) "fold timing";
+    let device = require (MessageCheck.verify a (FoldCompression.machine n)) in
+    check (len device.wires=n && len (Messages.formats device Echo.root)=n)
+      "fold compressed reply bounds";
+    let states = unique (List.map (fun t ->
+      let fuel = len t+1 in
+      let result = Raw.reference a script fuel t [] in
+      equal_run "fold/compressed" result (Messages.launch device script fuel t);
+      let native = Native.from_messages device script fuel t in
+      equal_run "fold/native" result (progress "fold" native);
+      check ((snd native).parked=0) "fold compressed delay";
+      fst (require (Messages.at_word device t))) expected)
+    in
+    check (states=[0;1]) "fold compressed memory";
     let budget m p r = ResourceSearch.{ memory_cap=m; port_cap=p; reply_cap=r } in
     List.iter (fun b ->
       List.iter (fun p ->

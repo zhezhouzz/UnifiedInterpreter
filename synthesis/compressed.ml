@@ -23,9 +23,32 @@ let index n b =
 let read =
   data "read" ReadAfter.memory 2 3
     (fun o -> if o=ReadAfter.r then 2 else 1) (fun j -> if j=0 then 5 else 2) 1 true
+let local_cases =
+  let a={lane=0;site=0} and z={lane=1;site=0} and q={lane=1;site=1} in
+  let pair={alphabet=[issue a 0;done0 a 0];laws=[]} in
+  let silent={pair with laws=[Closing,Eq0 (Lit 0,Lit 1)]} in
+  let r={lane=0;site=1} in
+  let sequential={alphabet=[issue a 0;issue z 0;issue r 0;done0 r 0];
+                  laws=[Is z,occurs (Is a);Is r,occurs (Is z)]} in
+  let values=[0;1;2] in
+  let relay={
+    alphabet=List.map (issue a) values @ List.map (issue z) values;
+    laws=(Is z,occurs (Is a)) :: List.map (match_value (Is a) 0 (Is z)) values}
+  in
+  let received={
+    alphabet=[issue a 0;issue z 0;done0 a 0;done0 a 1;issue q 0;issue q 1];
+    laws=[Is z,occurs (phase a false);Closing,occurs (Is z);Is q,occurs Closing;
+          match_value Closing 0 (Is q) 0;match_value Closing 0 (Is q) 1]}
+  in
+  [data "pair" pair 1 2 (fun _ -> 1) (fun _ -> 3) 1 true;
+   data "sequential" sequential 1 3 (fun _ -> 1) (fun j -> if j=0 then 4 else 2) 1 true;
+   data "silent" silent 1 1 (fun _ -> 0) (fun _ -> 2) 1 true;
+   data "silent-private" silent 2 0 (fun _ -> 0) (fun _ -> 2) 1 true;
+   data "relay" relay 1 4 (fun o -> if o=a then 3 else 1) (fun j -> if j=0 then 4 else 2) 3 true;
+   data "received" received 1 4 (fun o -> if o=a then 2 else 1) (fun j -> if j=0 then 4 else 3) 2 true]
 let cases =
   let i = index 3 1 and f = fold 3 in
-  [data "empty" {alphabet=[];laws=[]} 1 0 (fun _ -> 0) (fun _ -> 1) 0 true;
+  local_cases @ [data "empty" {alphabet=[];laws=[]} 1 0 (fun _ -> 0) (fun _ -> 1) 0 true;
    read; {read with name="read-duplicate";a={ReadAfter.memory with
      alphabet=ReadAfter.ask::ReadAfter.memory.alphabet}};
    {name="read-conflict";a=ReadAfter.incompatible;feasible=false;
@@ -80,7 +103,7 @@ let verify c v =
       | Some g -> g | None -> failwith (c.name ^ " candidate rejected") in
     let prefixes = unique (Raw.histories a) in
     let states = unique (List.map (fun t -> fst (Option.get (Messages.at_word g t))) prefixes) in
-    let count j = LocalGraph.cost g.api j (Propose.fragment p j) in
+    let count j = ReachableGraph.cost a g j (Propose.fragment p j) in
     let replies o = List.length (Messages.formats g o) in
     let rank = adapt (fun _ r x -> recorded r x) in
     List.iter (fun t ->
@@ -99,9 +122,13 @@ let verify c v =
       reject "no actions" b {p with decisions=[]};
       reject "no continuations" b {p with graphs=[]};
       reject "no local memory" {b with locals=(fun _ -> 0)} p;
-      reject "no replies" {b with messages=(fun _ -> 0)} p;
+      if List.exists (fun o -> replies o>0) (sites a) then
+        reject "no replies" {b with messages=(fun _ -> 0)} p;
       reject "no tags" {b with tags=0} p;
-      reject "no ports" {b with ports=0} p);
+      if p.signals<>[] then reject "no ports" {b with ports=0} p);
+    List.iter (fun j ->
+      reject "too few reachable nodes" {b with locals=(fun k -> if k=j then count j-1 else b.locals k)} p)
+      (lanes a);
     let show values = String.concat "," (List.map string_of_int values) in
     Printf.printf "certified %-14s prefixes=%d states=%d ports=%d waits=%d replies=[%s] locals=[%s] tags=%d rows=%d\n%!"
       c.name (List.length prefixes) (List.length states) (List.length p.signals)

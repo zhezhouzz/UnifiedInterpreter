@@ -5,7 +5,7 @@ From UnifiedInterpreter.CoreLanguage.Synthesis Require Import FoldFrontier.
 From UnifiedInterpreter.CoreLanguage.Synthesis Require Import TagGraph.
 From UnifiedInterpreter.CoreLanguage.Synthesis Require Import HeadGap.
 From UnifiedInterpreter.CoreLanguage.Synthesis Require Import RankedNetwork GuardedRead.
-From UnifiedInterpreter.CoreLanguage.Synthesis Require Import IndexWires Propose.
+From UnifiedInterpreter.CoreLanguage.Synthesis Require Import IndexWires Propose FoldCompression.
 
 Extraction Language OCaml.
 Set Extraction Output Directory "Extraction".
@@ -32,7 +32,8 @@ Extraction "axiom_handlers.ml"
   MessageCheck.verify MessageCheck.private_check
   IndexLaw.law IndexLaw.exit IndexLaw.sent IndexLaw.ask IndexLaw.tick
   IndexLaw.mode IndexLaw.read IndexMachine.build IndexMachine.ps IndexData.width
-  LocalGraph.cost Propose.fragment Propose.compile Propose.assemble Propose.within
+  LocalGraph.cost ReachableGraph.cost FoldCompression.machine
+  Propose.fragment Propose.compile Propose.assemble Propose.within
   lanes sites
   SchedulerTags.synthesize SchedulerTags.attempt
   TagBoundary.capacity TagBoundary.record TagBoundary.policy_for TagBoundary.scripted TagBoundary.key
