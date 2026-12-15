@@ -217,6 +217,9 @@ Print Assumptions IndexLocal.independent.
 Print Assumptions IndexLocal.simultaneous.
 Print Assumptions IndexSchedule.boundary.
 Print Assumptions IndexSchedule.static_exact.
+Print Assumptions HeadCapacity.bound.
+Print Assumptions IndexWires.main_capacity.
+Print Assumptions IndexWires.covered_sites.
 Print Assumptions IndexWires.required.
 Print Assumptions IndexWires.witness.
 Print Assumptions IndexWires.frontier.

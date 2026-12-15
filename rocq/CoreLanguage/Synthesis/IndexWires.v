@@ -1,5 +1,5 @@
 From Stdlib Require Import List Bool PeanoNat Lia.
-From UnifiedInterpreter.CoreLanguage.Synthesis Require Export IndexSchedule.
+From UnifiedInterpreter.CoreLanguage.Synthesis Require Export IndexSchedule HeadCapacity.
 Import ListNotations.
 Set Implicit Arguments.
 
@@ -192,7 +192,8 @@ Proof.
     rewrite (snoc _ Hpos Hu);left;split;reflexivity.
   - eapply (@different_menu _ _ tick Ht Ht L);symmetry;exact V.
 Qed.
-Theorem required : n+2<=distinct_ports g.
+Theorem covered_sites :
+  n+1<=length (filter (mark g) (seq 0 (n+2))).
 Proof.
   set (is:=seq 0 (n+2)).
   set (ms:=filter (mark g) is).
@@ -204,18 +205,89 @@ Proof.
     apply (distinguish_length (f:=fun _=>0));[apply NoDup_filter,seq_NoDup| |auto with datatypes].
     intros i j T V _. apply filter_In in T as [T Mt],V as [V Mv].
     apply in_seq in T,V. apply negb_true_iff in Mt,Mv. apply separate;auto;lia. }
-  destruct peer_port as [p [Hp J]].
-  set (ls:=p::map (fun i=>At (Slot 0 i)) ms).
-  assert (D:NoDup ls).
-  { constructor.
-    - intro I;apply in_map_iff in I as [i [<- _]];discriminate.
-    - apply distinguish_map;[apply NoDup_filter,seq_NoDup|]. intros i j _ _ G. now injection G. }
-  assert (I:incl ls (nodup port_dec (wires g))).
-  { intros q Q;apply nodup_In. destruct Q as [<-|Q];[assumption|].
-    apply in_map_iff in Q as [i [<- T]]. apply filter_In in T as [_ M].
-    unfold mark in M;destruct (in_dec _ _ _);[assumption|discriminate]. }
-  unfold distinct_ports. eapply Nat.le_trans;[|exact (NoDup_incl_length D I)].
-  unfold ls;cbn [length]. rewrite length_map;lia.
+  fold ms;lia.
+Qed.
+
+Definition stages := None::map (@Some FoldLaw.stage) (FoldLower.stages n).
+Definition history s :=
+  match s with
+  | None=>front b
+  | Some FoldLaw.Start=>[]
+  | Some (FoldLaw.Waiting v)=>sent b v
+  | Some (FoldLaw.Using v)=>back n b b v
+  | Some FoldLaw.End=>exit n b b 0
+  end.
+Definition marker s :=
+  match s with
+  | None=>ask 0
+  | Some FoldLaw.Start=>select b
+  | Some (FoldLaw.Waiting v)=>finish_read v
+  | Some (FoldLaw.Using v)=>use v
+  | Some FoldLaw.End=>tick
+  end.
+Lemma bounded s : In s stages ->
+  match s with None=>True | Some a=>FoldLaw.bounded_stage n a end.
+Proof.
+  intros [<-|J];[exact I|]. apply in_map_iff in J as [x [<- I]].
+  now apply FoldLower.stage_ok.
+Qed.
+Lemma example_ok s : In s stages ->
+  legal (law n b) (history s) /\ HeadCapacity.single 0 (history s).
+Proof.
+  intro I. pose proof (bounded I) as B. destruct s as [[|v|v|]|];
+    split;try (intros e He;cbn [history exit back sent front app In] in He;
+       repeat destruct He as [<-|He];try contradiction;reflexivity).
+  - apply empty_legal.
+  - exact (sent_ok Hpos Hi (proj1 (picked Hpos Hb B))).
+  - exact (back_ok Hpos Hi (proj1 (picked Hpos Hb B))).
+  - exact (exit_ok Hpos Hi Hv).
+  - exact (front_ok Hpos Hi).
+Qed.
+Lemma marker_enabled s : In s stages -> s<>Some FoldLaw.End ->
+  legal (law n b) (history s++[marker s]).
+Proof.
+  intros I N. pose proof (bounded I) as B. destruct s as [[|v|v|]|];try contradiction.
+  - exact (front_ok Hpos Hi).
+  - destruct (picked Hpos Hb B) as [V E]. pose proof (back_ok Hpos Hi V) as F.
+    unfold back in F. now rewrite E in F.
+  - destruct (picked Hpos Hb B) as [V E]. pose proof (exit_ok Hpos Hi V) as F.
+    unfold exit in F. now rewrite E in F.
+  - exact (sent_ok Hpos Hi Hv).
+Qed.
+Lemma marker_unique s t : In t stages -> s<>Some FoldLaw.End ->
+  legal (law n b) (history t++[marker s]) -> s=t.
+Proof.
+  intros I N. rewrite (snoc _ Hpos (proj1 (example_ok I))).
+  pose proof (bounded I) as B. intros [[E _]|F].
+  - destruct s as [[|v|v|]|];congruence || discriminate.
+  - destruct t as [[|w|w|]|];
+      cbn [history main exit back sent front app filter matches select ask finish_read use issue done
+           owner lane mode read child Nat.eqb] in F;
+      inversion F;subst;destruct s as [[|v|v|]|];try contradiction;try discriminate;try reflexivity;
+      pose proof (proj2 (picked Hpos Hb B));unfold marker,use,finish_read,issue,done,child in *;congruence.
+Qed.
+Theorem main_capacity m : private_bound (law n b) g m ->
+  2*n+3 <= m*S (length (HeadCapacity.wires_at g 0)).
+Proof.
+  intro M. replace (2*n+3) with (length stages)
+    by (unfold stages;cbn [length];rewrite length_map,FoldLower.count;lia).
+  eapply (@HeadCapacity.bound _ stages history _ g m 0 H M).
+  - constructor.
+    + intro I;apply in_map_iff in I as [a [E _]];discriminate.
+    + apply distinguish_map;[apply FoldLower.unique|intros a c _ _ E;now injection E].
+  - exact example_ok.
+  - intros s t I J E. destruct s as [[|v|v|]|].
+    1-3,5: apply marker_unique;[exact J|discriminate|apply E,marker_enabled;[assumption|discriminate]].
+    destruct t as [[|v|v|]|];try reflexivity.
+    all: symmetry;apply marker_unique;[exact I|discriminate|apply E,marker_enabled;[assumption|discriminate]].
+Qed.
+Theorem required : n+2<=distinct_ports g.
+Proof.
+  destruct peer_port as [p [P J]].
+  assert (K:HeadCapacity.source p<>0).
+  { destruct p;unfold wire in J;apply Nat.eqb_eq in J;cbn [HeadCapacity.source];lia. }
+  unfold distinct_ports. pose proof (HeadCapacity.additional _ _ P K).
+  pose proof (main_capacity Hk);lia.
 Qed.
 End Lower.
 Lemma sufficient n b : distinct_ports (IndexMachine.build n b false)<=n+2.
@@ -241,17 +313,19 @@ Proof.
   split;[exists xs;split;[lia|assumption]|]. split;[exists ys;split;[lia|assumption]|].
   eapply Nat.le_trans;[apply sufficient|assumption].
 Qed.
-Theorem frontier n b m r u l p w k : 2<n -> 0<b -> m<=2 -> r<=block n b ->
+Theorem frontier n b m r u l p w k : 2<n -> 0<b -> m<=2 ->
   ((exists g, meets n b m r u l p w g) /\ TagBoundary.dynamic (law n b) k <->
-    m=2 /\ r=block n b /\ b<=u /\ n+b+2<=l /\ 2<=p /\ n+2<=w /\ width n b<=k).
+    m=2 /\ block n b<=r /\ b<=u /\ n+b+2<=l /\ 2<=p /\ n+2<=w /\ width n b<=k).
 Proof.
-  intros Hn Hb Hm Hr. rewrite <- TagBoundary.dynamic_exact,(IndexSchedule.boundary Hn Hb).
+  intros Hn Hb Hm. rewrite <- TagBoundary.dynamic_exact,(IndexSchedule.boundary Hn Hb).
   split.
   - intros [[g [[C V] [M [R [U [L [P W]]]]]]] K].
     destruct (proj1 (IndexLocal.simultaneous Hn Hb) g m r u l p C M Hm R U L P)
       as [D [-> [R' [U' [L' P']]]]].
-    assert (E:r=block n b) by lia. subst r.
-    pose proof (required Hn Hb C D M R). intuition lia.
-  - intros [-> [-> [U [L [P [W K]]]]]]. split;[eexists;now apply witness|assumption].
+    pose proof (required Hn Hb C D M). intuition lia.
+  - intros [-> [R [U [L [P [W K]]]]]]. split;[|assumption].
+    exists (IndexMachine.build n b false).
+    destruct (witness Hn Hb U L P W) as [D [M [B T]]].
+    split;[assumption|]. split;[assumption|]. split;[exact (Nat.le_trans _ _ _ B R)|assumption].
 Qed.
 End IndexWires.
