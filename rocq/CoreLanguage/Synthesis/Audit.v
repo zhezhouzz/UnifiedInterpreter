@@ -1,6 +1,7 @@
 From UnifiedInterpreter.CoreLanguage.Synthesis Require Import Examples CoreProjection Separation Normalize.
 From UnifiedInterpreter.CoreLanguage.Synthesis Require Import ZeroGate ResourceSearch ReadAfter.
 From UnifiedInterpreter.CoreLanguage.Synthesis Require Import FoldFrontier.
+From UnifiedInterpreter.CoreLanguage.Synthesis Require Import TagGraph.
 
 Print Assumptions legal_snoc.
 Print Assumptions transition_iff.
@@ -118,6 +119,20 @@ Print Assumptions FoldFrontier.tight.
 Print Assumptions FoldFrontier.capacity.
 Print Assumptions FoldFrontier.frontier.
 Print Assumptions FoldFrontier.switch.
+Print Assumptions SchedulerTags.graph.
+Print Assumptions Symmetry.available.
+Print Assumptions ColorSearch.generic_complete.
+Print Assumptions SchedulerTags.total.
+Print Assumptions SchedulerTags.minimum.
+Print Assumptions TagBoundary.decode_iff.
+Print Assumptions TagBoundary.dynamic_exact.
+Print Assumptions TagBoundary.compatible.
+Print Assumptions TagBoundary.replay.
+Print Assumptions TagBoundary.dynamic_replay.
+Print Assumptions TagGraph.implementable.
+Print Assumptions TagGraph.reduction.
+Print Assumptions TagGraph.adaptive.
+Print Assumptions TagGraph.gap.
 Print Assumptions Echo.shape_exact.
 Print Assumptions Echo.separates.
 Print Assumptions Echo.hidden_bound.

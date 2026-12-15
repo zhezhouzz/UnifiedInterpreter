@@ -91,6 +91,7 @@ CoreLanguage/Synthesis/Private.v
 CoreLanguage/Synthesis/Behavior.v
 CoreLanguage/Synthesis/Partition.v
 CoreLanguage/Synthesis/Constraints.v
+CoreLanguage/Synthesis/Symmetry.v
 CoreLanguage/Synthesis/ColorSearch.v
 CoreLanguage/Synthesis/Semantic.v
 CoreLanguage/Synthesis/Timing.v
@@ -121,6 +122,9 @@ CoreLanguage/Synthesis/FoldLower.v
 CoreLanguage/Synthesis/FoldUpper.v
 CoreLanguage/Synthesis/FoldCost.v
 CoreLanguage/Synthesis/FoldFrontier.v
+CoreLanguage/Synthesis/SchedulerTags.v
+CoreLanguage/Synthesis/TagBoundary.v
+CoreLanguage/Synthesis/TagGraph.v
 CoreLanguage/Synthesis/Flags.v
 CoreLanguage/Synthesis/FIFO.v
 CoreLanguage/Synthesis/Network.v

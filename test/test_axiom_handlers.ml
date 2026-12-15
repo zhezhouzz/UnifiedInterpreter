@@ -447,6 +447,38 @@ let check_frontier () =
       verify_raw "fold-search-late" a late
     end) [2;3;4;8]
 
+let check_tags () =
+  let test name a expected_dynamic expected_static =
+    let g = require (AxiomSynthesis.synthesis a) in
+    let k,c = require (SchedulerTags.synthesize a) in
+    let dynamic = TagBoundary.capacity a in
+    check (k=expected_static && dynamic=expected_dynamic) (name ^ " tag budget");
+    if k>0 then check (SchedulerTags.attempt a (k-1)=None) (name ^ " tag minimum");
+    let ts = unique (Raw.histories a) in
+    let stable = TagBoundary.policy_for c (fun _ -> TagBoundary.scripted) in
+    let rank = adapt recorded_service in
+    List.iter (fun t ->
+      let n = 1+len t and expected = Stopped,t in
+      let tokens = List.map (TagBoundary.key c) t in
+      let instructions = TagBoundary.record a [] t in
+      check (List.for_all (fun (_,i) -> i<k) tokens) "static token range";
+      List.iter (function Rank i -> check (i<dynamic) "rank range" | Action _ -> ()) instructions;
+      equal_run name expected (AxiomRun.launch g stable n tokens);
+      equal_run name expected (AxiomRun.launch g rank n instructions);
+      equal_run name expected (progress name (Native.from_axioms g stable n tokens));
+      equal_run name expected (progress name (Native.from_axioms g rank n instructions))) ts;
+    Printf.printf "scheduler %-14s prefixes=%d dynamic=%d static=%d\n%!" name (len ts) dynamic k
+  in
+  test "empty" {alphabet=[]; laws=[]} 0 0;
+  test "read" ReadAfter.memory 1 1;
+  test "triangle" (TagGraph.law [0,1;1,2;2,0]) 2 3;
+  test "cycle4" (TagGraph.law [0,1;1,2;2,3;3,0]) 2 2;
+  test "cycle5" (TagGraph.law [0,1;1,2;2,3;3,4;4,0]) 2 3;
+  List.iter (fun n ->
+    let graph = TagGraph.clique n |> List.filter (fun (x,y) -> x<y) in
+    test (Printf.sprintf "complete-%d" n) (TagGraph.law graph) 2 n) [2;3;4;5];
+  test "clique3-full" (TagGraph.law (TagGraph.clique 3)) 2 3
+
 let () =
   check_schedule ();
   check_protocols ();
@@ -454,5 +486,6 @@ let () =
   check_semantic ();
   check_raw ();
   check_frontier ();
+  check_tags ();
   check_projection ();
   print_endline "All synthesis checks passed."

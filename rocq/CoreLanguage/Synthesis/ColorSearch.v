@@ -1,5 +1,5 @@
 From Stdlib Require Import List Bool PeanoNat Lia.
-From UnifiedInterpreter.CoreLanguage.Synthesis Require Export Constraints.
+From UnifiedInterpreter.CoreLanguage.Synthesis Require Export Symmetry.
 Import ListNotations.
 Set Implicit Arguments.
 
@@ -25,7 +25,7 @@ Fixpoint color (k : nat) (rs : list clause) (ts : list word) (xs : assignment) :
   | t :: us =>
     first_some (fun i =>
       let ys := (t,i)::xs in
-      if forallb (possible_clause ys) rs then color k rs us ys else None) (seq 0 k)
+      if forallb (possible_clause ys) rs then color k rs us ys else None) (Symmetry.palette k xs)
   end.
 Theorem color_sound k rs ts xs result :
   within_budget k xs -> color k rs ts xs = Some result ->
@@ -34,7 +34,7 @@ Proof.
   revert xs. induction ts as [|t us IH]; intros xs Hb H; cbn [color] in H.
   - destruct (forallb _ _) eqn:E; [|discriminate].
     injection H as <-. split; [exact Hb|now apply check_iff].
-  - apply first_some_yes in H as [i [Hi H]]. apply in_seq in Hi.
+  - apply first_some_yes in H as [i [Hi H]]. apply Symmetry.palette_bound in Hi.
     destruct (forallb _ _) eqn:E; [|discriminate].
     eapply IH; [|eassumption]. apply insert_budget; [assumption|lia].
 Qed.
@@ -57,24 +57,25 @@ Theorem generic_complete (ok : word -> Prop) k c rs ts xs :
   extends c xs ->
   exists result, color k rs ts xs = Some result.
 Proof.
-  intros Hb Hc Hinput. revert xs. induction ts as [|t us IH]; intros xs Hv Hall Hxs; cbn [color].
+  revert c xs. induction ts as [|t us IH]; intros c xs Hb Hc Hinput Hv Hall Hxs; cbn [color].
   - assert (E : forall t, ok t -> c t = read xs t).
     { intros u Hu. destruct (Hall _ Hu) as [[]|He]. unfold read. now rewrite He. }
     rewrite (proj2 (check_iff _ _) (Hinput _ E)).
     eauto.
   - destruct (first_some _ _) as [ys|] eqn:F; [eauto|].
-    assert (Hin : In (c t) (seq 0 k)).
-    { apply in_seq. specialize (Hb t (Hv t (or_introl eq_refl))); lia. }
+    destruct (@Symmetry.available ok k c rs xs t Hb Hc Hinput Hxs (Hv _ (or_introl eq_refl)))
+      as [d [Hdb [Hdc [Hdx [Hin Hdinput]]]]].
     pose proof (first_some_no _ _ F _ Hin) as find_none_color.
-    pose proof (insert_extends t Hxs) as Hext.
+    pose proof (insert_extends t Hdx) as Hext.
     cbv beta zeta in find_none_color.
-    rewrite (extend_possible Hext Hc) in find_none_color.
+    rewrite (extend_possible Hext Hdc) in find_none_color.
     assert (Hu : forall x, In x us -> ok x) by (intros; apply Hv; now right).
-    assert (Hcover : forall x, ok x -> In x us \/ find_color ((t,c t)::xs) x = Some (c x)).
+    assert (Hcover : forall x, ok x -> In x us \/ find_color ((t,d t)::xs) x = Some (d x)).
     { intros x Hx. cbn [find_color]. destruct (word_dec x t) as [->|Hne]; [now right|].
-      destruct (Hall _ Hx) as [[H|H]|H]; intuition congruence. }
-    destruct (IH _ Hu Hcover Hext) as [a Hres].
-    change (color k rs us ((t,c t)::xs) = None) in find_none_color.
+      destruct (Hall _ Hx) as [[H|H]|H]; [congruence|auto|].
+      right; now rewrite (Hdx x _ H). }
+    destruct (IH d _ Hdb Hdc Hdinput Hu Hcover Hext) as [a Hres].
+    change (color k rs us ((t,d t)::xs) = None) in find_none_color.
     congruence.
 Qed.
 Theorem color_complete A p l k c ts xs :
