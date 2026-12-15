@@ -1,5 +1,5 @@
 From Stdlib Require Import List Bool PeanoNat.
-From UnifiedInterpreter.CoreLanguage.Synthesis Require Export Synthesis.
+From UnifiedInterpreter.CoreLanguage.Synthesis Require Export Schedule.
 Import ListNotations.
 Set Implicit Arguments.
 
@@ -188,4 +188,41 @@ Example latest_forced :
 Proof.
   change (~denotes read_law snapshot_program ([q0;issue remote 0;done remote 9] ++ [done first 7])).
   rewrite denotes_snoc. intros [_ [H _]]. apply requirements_exact in H. vm_compute in H. discriminate.
+Qed.
+Example results_need_a_choice :
+  width read_law snapshot_program (Complete first) = 2 /\
+  width read_law snapshot_program (Complete remote) = 1 /\
+  width echo select_program (Complete first) = 1 /\
+  width echo select_program (BeginAt 0) = 2.
+Proof. vm_compute. repeat split. Qed.
+Example two_replies :
+  certificate read_law snapshot_program [] reverse_results =
+    [Action (BeginAt 0);Action (BeginAt 0);Action (Complete second);Rank 1;
+     Action (Complete first);Rank 0].
+Proof. vm_compute. reflexivity. Qed.
+Example forced_reply :
+  certificate read_law snapshot_program [] [q0;notice;done remote 9;done first 9] =
+    [Action (BeginAt 0);Action (BeginAt 1);Action (Complete remote);Action (Complete first)].
+Proof. vm_compute. reflexivity. Qed.
+Example hidden_payload :
+  ~exists observe : list nat -> action -> bool,
+   forall t, t = occupied 0 \/ t = occupied 1 ->
+    forall fs, local blind capacity_program t = Some fs ->
+    forall a, observe (key blind (storage blind t) fs) a = true <->
+              In a (offer (menu capacity_law capacity_program t)).
+Proof.
+  intros [f H].
+  destruct blind_clash as (_ & _ & E & _).
+  assert (H0 : exists fs, local blind capacity_program (occupied 0) = Some fs)
+    by (vm_compute; eexists; reflexivity).
+  assert (H1 : exists fs, local blind capacity_program (occupied 1) = Some fs)
+    by (vm_compute; eexists; reflexivity).
+  destruct H0 as [fs Hfs]. destruct H1 as [gs Hgs].
+  unfold observation in E. rewrite Hfs,Hgs in E. apply (f_equal (fun k =>
+     match k with Some x => x | None => [] end)) in E.
+  change (key blind (storage blind (occupied 0)) fs =
+          key blind (storage blind (occupied 1)) gs) in E.
+  specialize (H (occupied 0) (or_introl eq_refl) fs Hfs (BeginAt 0)) as Hx.
+  specialize (H (occupied 1) (or_intror eq_refl) gs Hgs (BeginAt 0)) as Hy.
+  rewrite E, Hy in Hx. vm_compute in Hx; intuition congruence.
 Qed.
