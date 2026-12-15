@@ -25,5 +25,6 @@ rocq/Extraction/axiom_handlers.mli
 rocq/Extraction/axiom_handlers.cmi
 rocq/Extraction/axiom_handlers.cmo
 
-# lia tactic cache
+# Rocq arithmetic caches
 .lia.cache
+.nia.cache

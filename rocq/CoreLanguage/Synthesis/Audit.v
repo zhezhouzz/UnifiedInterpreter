@@ -4,6 +4,7 @@ From UnifiedInterpreter.CoreLanguage.Synthesis Require Import FoldFrontier.
 From UnifiedInterpreter.CoreLanguage.Synthesis Require Import TagGraph.
 From UnifiedInterpreter.CoreLanguage.Synthesis Require Import HeadGap.
 From UnifiedInterpreter.CoreLanguage.Synthesis Require Import RankedNetwork GuardedRead.
+From UnifiedInterpreter.CoreLanguage.Synthesis Require Import IndexWires.
 
 Print Assumptions legal_snoc.
 Print Assumptions transition_iff.
@@ -189,6 +190,35 @@ Print Assumptions RankedNetwork.total.
 Print Assumptions RankedNetwork.replay.
 Print Assumptions RankedNetwork.same_policy.
 Print Assumptions RankedNetwork.projected.
+Print Assumptions Messages.sufficient.
+Print Assumptions Messages.necessary.
+Print Assumptions Messages.replay.
+Print Assumptions MessageCheck.check_spec.
+Print Assumptions MessageCheck.sound.
+Print Assumptions MessageCheck.exact.
+Print Assumptions MessageCheck.bounded.
+Print Assumptions IndexData.separates.
+Print Assumptions IndexLaw.allowed_exact.
+Print Assumptions IndexLaw.shape.
+Print Assumptions IndexLower.encoding.
+Print Assumptions IndexLower.compressed.
+Print Assumptions IndexLower.late.
+Print Assumptions IndexProof.correct_device.
+Print Assumptions IndexCost.memory_ok.
+Print Assumptions IndexCost.local_ok.
+Print Assumptions IndexCost.channel_ok.
+Print Assumptions IndexCost.tight.
+Print Assumptions IndexLocal.distinct.
+Print Assumptions IndexLocal.mode_info.
+Print Assumptions IndexLocal.local_info.
+Print Assumptions IndexLocal.two_states.
+Print Assumptions IndexLocal.independent.
+Print Assumptions IndexLocal.simultaneous.
+Print Assumptions IndexSchedule.boundary.
+Print Assumptions IndexSchedule.static_exact.
+Print Assumptions IndexWires.required.
+Print Assumptions IndexWires.witness.
+Print Assumptions IndexWires.frontier.
 Print Assumptions hidden_payload.
 Print Assumptions not_monotone.
 Print Assumptions minimum_value_channel.
