@@ -86,5 +86,9 @@ CoreLanguage/Synthesis/Optimize.v
 CoreLanguage/Synthesis/Canonical.v
 CoreLanguage/Synthesis/Synthesis.v
 CoreLanguage/Synthesis/Schedule.v
+CoreLanguage/Synthesis/Structural.v
+CoreLanguage/Synthesis/Protocols.v
+CoreLanguage/Synthesis/Flags.v
+CoreLanguage/Synthesis/FIFO.v
 CoreLanguage/Synthesis/Examples.v
 Extraction/Extract.v

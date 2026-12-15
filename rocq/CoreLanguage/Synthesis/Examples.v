@@ -1,21 +1,8 @@
 From Stdlib Require Import List Bool PeanoNat.
-From UnifiedInterpreter.CoreLanguage.Synthesis Require Export Schedule.
+From UnifiedInterpreter.CoreLanguage.Synthesis Require Export FIFO.
 Import ListNotations.
 Set Implicit Arguments.
 
-Definition count_of x := Get (Count x).
-Definition occurs x := Le (Lit 1) (count_of x).
-Definition opened x := Both x (Except Closing).
-Definition ended x := Both x Closing.
-Definition capacity x n : rule :=
-  (opened x, Le (Plus (Lit 1) (count_of (opened x))) (Plus (Lit n) (count_of (ended x)))).
-Definition barrier o x : rule :=
-  (x, Le (count_of (phase o false)) (count_of (phase o true))).
-Definition capture_at signal writer : rule :=
-  (phase signal true, Le (Get (Before (phase signal false) (Count (phase writer false))))
-                         (count_of (phase writer true))).
-Definition match_value source default target v : rule :=
-  (Both target (Carries v), Eq (Get (Latest source default)) (Lit v)).
 Definition seq_call i rest := Invoke i (fun _ => rest).
 Definition one i := seq_call i Halt.
 Definition first := Slot 0 0.
@@ -226,3 +213,36 @@ Proof.
   specialize (H (occupied 1) (or_intror eq_refl) gs Hgs (BeginAt 0)) as Hy.
   rewrite E, Hy in Hx. vm_compute in Hx; intuition congruence.
 Qed.
+
+(* 两个生产者都发送数据 7，通知携带的轮次标识不同。 *)
+Definition keyA := Slot 0 0.
+Definition keyB := Slot 1 0.
+Definition pollA := Slot 2 0.
+Definition pollB := Slot 2 1.
+Definition writes := Either (Is keyA) (Is keyB).
+Definition polls := Lane 2.
+Definition messaging :=
+  [issue keyA 7; done keyA 1;issue keyB 7;done keyB 2;
+   issue pollA 0;done pollA 1;done pollA 2;issue pollB 0;done pollB 1;done pollB 2].
+Definition peers := branches [one 0;one 0;seq_call 0 (one 1)].
+Definition serialized_polls := [barrier pollA (phase pollB false)].
+Definition mailbox n := Theory messaging
+   (serialized_polls ++ fifo_rules (ended writes) (ended polls) n [1;2]).
+Definition one_bit := Theory messaging (serialized_polls ++ flag_rules (ended writes) (ended polls)).
+Definition queued := [issue keyA 7;issue keyB 7;done keyB 2;done keyA 1].
+Definition received :=
+  queued ++ [issue pollA 0;done pollA 2;issue pollB 0;done pollB 1].
+Definition swapped :=
+  queued ++ [issue pollA 0;done pollA 1;issue pollB 0;done pollB 2].
+Example two_notifications :
+  denotes (mailbox 2) peers received /\ ~denotes one_bit peers queued /\
+  ~denotes (mailbox 1) peers queued /\ ~denotes (mailbox 2) peers swapped.
+Proof. rewrite <- !streaming_language. vm_compute. intuition congruence. Qed.
+Example interval_wait :
+  boundary (static_types (mailbox 2) pollA) = Await /\
+  boundary (static_types echo first) = Await /\
+  boundary (static_types (queue 2) first) = Split.
+Proof. vm_compute. repeat split. Qed.
+Example shared_projection :
+  length (reachable logging notifier []) < length (domain logging notifier).
+Proof. vm_compute. apply Nat.lt_succ_diag_r. Qed.
