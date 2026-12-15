@@ -2,6 +2,7 @@ From UnifiedInterpreter.CoreLanguage.Synthesis Require Import Examples CoreProje
 From UnifiedInterpreter.CoreLanguage.Synthesis Require Import ZeroGate ResourceSearch ReadAfter.
 From UnifiedInterpreter.CoreLanguage.Synthesis Require Import FoldFrontier.
 From UnifiedInterpreter.CoreLanguage.Synthesis Require Import TagGraph.
+From UnifiedInterpreter.CoreLanguage.Synthesis Require Import HeadGap.
 
 Print Assumptions legal_snoc.
 Print Assumptions transition_iff.
@@ -133,6 +134,19 @@ Print Assumptions TagGraph.implementable.
 Print Assumptions TagGraph.reduction.
 Print Assumptions TagGraph.adaptive.
 Print Assumptions TagGraph.gap.
+Print Assumptions ExtraHeads.extended_position.
+Print Assumptions ExtraHeads.represent.
+Print Assumptions ExtraHeads.match_view.
+Print Assumptions Unrestricted.sound.
+Print Assumptions Unrestricted.complete.
+Print Assumptions Unrestricted.exact.
+Print Assumptions Unrestricted.preservation.
+Print Assumptions HeadGap.live_sites.
+Print Assumptions HeadGap.faithful_lower.
+Print Assumptions HeadGap.small_machine.
+Print Assumptions HeadGap.gap.
+Print Assumptions Compact.unique.
+Print Assumptions Compact.same.
 Print Assumptions Echo.shape_exact.
 Print Assumptions Echo.separates.
 Print Assumptions Echo.hidden_bound.

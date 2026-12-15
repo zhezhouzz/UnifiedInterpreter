@@ -89,6 +89,7 @@ CoreLanguage/Synthesis/Observation.v
 CoreLanguage/Synthesis/Information.v
 CoreLanguage/Synthesis/Private.v
 CoreLanguage/Synthesis/Behavior.v
+CoreLanguage/Synthesis/Compact.v
 CoreLanguage/Synthesis/Partition.v
 CoreLanguage/Synthesis/Constraints.v
 CoreLanguage/Synthesis/Symmetry.v
@@ -125,6 +126,9 @@ CoreLanguage/Synthesis/FoldFrontier.v
 CoreLanguage/Synthesis/SchedulerTags.v
 CoreLanguage/Synthesis/TagBoundary.v
 CoreLanguage/Synthesis/TagGraph.v
+CoreLanguage/Synthesis/ExtraHeads.v
+CoreLanguage/Synthesis/Unrestricted.v
+CoreLanguage/Synthesis/HeadGap.v
 CoreLanguage/Synthesis/Flags.v
 CoreLanguage/Synthesis/FIFO.v
 CoreLanguage/Synthesis/Network.v

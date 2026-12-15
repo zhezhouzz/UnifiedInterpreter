@@ -1,5 +1,5 @@
 From Stdlib Require Import List Bool PeanoNat Lia.
-From UnifiedInterpreter.CoreLanguage.Synthesis Require Export AxiomMemory.
+From UnifiedInterpreter.CoreLanguage.Synthesis Require Export AxiomMemory Compact.
 Import ListNotations.
 Set Implicit Arguments.
 
@@ -62,7 +62,7 @@ Definition row_of A v c t : row :=
 Definition rows A v c := map (row_of A v c) (Raw.histories A).
 Definition build A (base : artifact) (c : Coloring.memory) :=
   Artifact (alphabet A) (description base) (branches base) (ports base) [c []]
-    (dispatch (rows A (view base) c)).
+    (dispatch (Compact.table (rows A (view base) c))).
 Lemma row_correct A v c t e : legal A t ->
   read_row (row_of A v c t) e = answer A (Coloring.encode_state c) t e.
 Proof.
@@ -94,7 +94,7 @@ Theorem table_correct A g c :
   simulates A (build A g c) (Coloring.encode_state c).
 Proof.
   intros Hd Hc. split; [reflexivity|]. split; [assumption|].
-  intros t Ht e. unfold access,build,dispatch. cbn [inspect].
+  intros t Ht e. unfold access,build. cbn [inspect]. rewrite Compact.same. unfold dispatch.
   set (k := c t :: view g t).
   assert (Hin : In (row_of A (view g) c t) (rows A (view g) c)).
   { apply in_map. now apply Raw.histories_exact. }

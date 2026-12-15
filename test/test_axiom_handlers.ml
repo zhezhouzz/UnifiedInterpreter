@@ -298,7 +298,8 @@ let check_memory label a p ps =
     equal_run label (Stopped,t) (progress label (Native.launch g p script (len t+1) t))) ts;
   List.iter (fun pi -> compare_all label a p g pi (len a.alphabet+1) ())
     [first_enabled;use_last;always_stop;force_outside];
-  let rows = Coloring.rows a p g.config (fun t -> List.hd (recall g p t)) in
+  let rows = Compact.table (Coloring.rows a p g.config (fun t -> List.hd (recall g p t))) in
+  check (len (unique (List.map fst rows)) = len rows) "duplicate controller keys";
   let total = List.fold_left (fun acc (_,edges) -> acc + len edges) 0 rows in
   Printf.printf
     "minimize %-16s prefixes=%d variants=%d states=%d ports=%d rows=%d edges=%d probes=%d cpu=%.4fs\n%!"
@@ -357,9 +358,10 @@ let verify_raw label a (g : AxiomRun.artifact) =
   List.iter (fun pi -> check_policy pi (len a.alphabet+1) ())
     [first_enabled;use_last;always_stop;force_outside];
   check_policy first_enabled 0 ();
-  Printf.printf "raw %-17s prefixes=%d probes=%d states=%d ports=%d replies=%d\n%!"
+  let inputs = unique (List.map (fun t -> AxiomMemory.memory g t, Justification.view g t) all) in
+  Printf.printf "raw %-17s prefixes=%d probes=%d states=%d ports=%d replies=%d keys=%d\n%!"
     label (len all) !probes (AxiomMemory.size a g) (ResourceSearch.footprint g)
-    (ResourceSearch.traffic a g)
+    (ResourceSearch.traffic a g) (len inputs)
 
 type read_phase = New | Reading | Value of int | Done
 
@@ -479,6 +481,39 @@ let check_tags () =
     test (Printf.sprintf "complete-%d" n) (TagGraph.law graph) 2 n) [2;3;4;5];
   test "clique3-full" (TagGraph.law (TagGraph.clique 3)) 2 3
 
+let check_optional_heads () =
+  let open ResourceSearch in
+  List.iter (fun n ->
+    let a = HeadGap.law n in
+    let all = unique (Raw.histories a) in
+    check (len all = 1 + 5*n) "head gap language";
+    let g = HeadGap.machine n in
+    check (AxiomMemory.size a g = 4 && footprint g = n && traffic a g = 3*n) "head gap cost";
+    List.iter (fun o ->
+      check (List.exists (List.exists (fun e -> e.owner0=o && not e.finish)) all) "unused site") (sites a);
+    let plain = require (AxiomSynthesis.synthesis a) in
+    check (AxiomMemory.size a plain >= n) "justified lower bound";
+    let has_head g x =
+      let d = AxiomRun.signature_of g in
+      position (Feedback.body g.branches (Feedback.waiting d) (Echo.sent x) 0)
+    in
+    check (has_head plain 0=None && has_head g 0=Some 1) "extra position";
+    check (List.for_all (fun e -> e.finish) (Raw.menu a (Echo.sent 0)))
+      "unexpected permitted child";
+    verify_raw (Printf.sprintf "head-gap-%d" n) a g) [2;5;8];
+  let a = ReadAfter.memory in
+  let budget = {memory_cap=2; port_cap=3; reply_cap=5} in
+  let g = require (Unrestricted.compile a budget) in
+  verify_raw "optional-read" a g;
+  check (Unrestricted.compile a {budget with reply_cap=4} = None) "invalid unrestricted replies";
+  check (Unrestricted.compile ReadAfter.incompatible budget = None) "invalid unrestricted mode";
+  let a = ZeroGate.law 2 in
+  let budget = {memory_cap=2; port_cap=2; reply_cap=2} in
+  check (ResourceSearch.compile a budget = None) "justified terminal state";
+  let g = require (Unrestricted.compile a budget) in
+  check (AxiomMemory.size a g = 2) "optional state";
+  verify_raw "optional-zero" a g
+
 let () =
   check_schedule ();
   check_protocols ();
@@ -487,5 +522,6 @@ let () =
   check_raw ();
   check_frontier ();
   check_tags ();
+  check_optional_heads ();
   check_projection ();
   print_endline "All synthesis checks passed."

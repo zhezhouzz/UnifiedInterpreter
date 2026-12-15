@@ -1,5 +1,5 @@
 From Stdlib Require Import List Bool PeanoNat Lia.
-From UnifiedInterpreter.CoreLanguage.Synthesis Require Export Behavior.
+From UnifiedInterpreter.CoreLanguage.Synthesis Require Export Behavior Compact.
 Import ListNotations.
 Set Implicit Arguments.
 
@@ -74,7 +74,7 @@ Definition record_row A p l c t : row :=
   (label l p c t,map (fun e => (e,Some (encode_state c (t ++ [e])))) (menu A p t)).
 Definition rows A p l c := map (record_row A p l c) (domain A p).
 Definition machine A p l c :=
-  Artifact (alphabet A) l (encode_state c []) (dispatch (rows A p l c)).
+  Artifact (alphabet A) l (encode_state c []) (dispatch (Compact.table (rows A p l c))).
 Lemma menu_member A p t e : In e (menu A p t) <-> admitted A p t e = true.
 Proof.
   unfold menu. rewrite filter_In. split; [tauto|]. intro E. split; [|assumption].
@@ -100,7 +100,8 @@ Theorem partition_sufficient A p l c :
 Proof.
   intros Ht Hc. split; [reflexivity|]. split; [exact Ht|].
   intros t H e. destruct (Ht _ H) as [fs E].
-  unfold access,machine,observe_step,dispatch. cbn [config decide]. rewrite E.
+  unfold access,machine,observe_step. cbn [config decide]. rewrite E.
+  cbn [option_map]. rewrite Compact.same. unfold dispatch.
   set (k := key l (encode_state c t) fs).
   assert (Hin : In (record_row A p l c t) (rows A p l c)).
   { apply in_map,domain_exact; assumption. }
