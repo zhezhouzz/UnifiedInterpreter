@@ -12,3 +12,8 @@
  (name compressed)
  (modules compressed)
  (libraries extracted_semantics native_handler yojson))
+
+(executable
+ (name check_tables)
+ (modules check_tables)
+ (libraries extracted_semantics native_handler yojson))
