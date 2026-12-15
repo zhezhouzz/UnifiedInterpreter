@@ -40,7 +40,7 @@ Fixpoint designs A ts os : list plan :=
       flat_map (fun ws => flat_map (fun k => map (extend_plan o vs ws k) tails)
                   (timings A o)) (vectors vs (length vs))
   end.
-Definition plans A p := direct A p :: designs A (domain A p) (sites A).
+Definition plans A p := direct A p :: designs A (reachable A p []) (sites A).
 Inductive describes A p : list slot -> plan -> Prop :=
 | PNil : describes A p [] (Plan [] [])
 | PCons o os ws k a :
@@ -50,7 +50,7 @@ Inductive describes A p : list slot -> plan -> Prop :=
     describes A p os a ->
     describes A p (o::os) (extend_plan o (values A p o) ws k a).
 Theorem designs_exact A p os a :
-  In a (designs A (domain A p) os) <-> describes A p os a.
+  In a (designs A (reachable A p []) os) <-> describes A p os a.
 Proof.
   split.
   - revert a. induction os as [|o os IH]; intros a H.

@@ -72,11 +72,14 @@ CoreLanguage/Derived/ExtractDerived.v
 CoreLanguage/Synthesis/Past.v
 CoreLanguage/Synthesis/Registers.v
 CoreLanguage/Synthesis/Programs.v
+CoreLanguage/Synthesis/Quotient.v
+CoreLanguage/Synthesis/Reachability.v
 CoreLanguage/Synthesis/Interface.v
 CoreLanguage/Synthesis/Handler.v
 CoreLanguage/Synthesis/Execution.v
 CoreLanguage/Synthesis/Necessity.v
 CoreLanguage/Synthesis/Layout.v
+CoreLanguage/Synthesis/Locality.v
 CoreLanguage/Synthesis/Controller.v
 CoreLanguage/Synthesis/Conflicts.v
 CoreLanguage/Synthesis/Optimize.v

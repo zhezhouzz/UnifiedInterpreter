@@ -1,5 +1,5 @@
 From Stdlib Require Import List Bool PeanoNat.
-From UnifiedInterpreter.CoreLanguage.Synthesis Require Export Layout.
+From UnifiedInterpreter.CoreLanguage.Synthesis Require Export Locality.
 Import ListNotations.
 Set Implicit Arguments.
 
@@ -34,7 +34,8 @@ Definition read_row (r : row) e :=
   end.
 Definition dispatch (rows : list row) : controller := fun k e =>
   match find (matching k) rows with None => None | Some r => read_row r e end.
-Definition synthesize A p l := dispatch (map (entry A p l) (domain A p)).
+Definition sample A p l := reachable A p (cells l).
+Definition synthesize A p l := dispatch (map (entry A p l) (sample A p l)).
 Lemma entry_correct A p l t e : read_row (entry A p l t) e = answer A p l t e.
 Proof.
   unfold read_row,entry; cbn [snd].
@@ -50,12 +51,14 @@ Proof.
   intros H t fs Ht Hfs e. unfold observe_step,synthesize,dispatch.
   set (k := key l (storage l t) fs).
   assert (Ho : observation l p t = Some k) by (unfold observation; now rewrite Hfs).
-  assert (Hin : In (entry A p l t) (map (entry A p l) (domain A p)))
-    by (apply in_map; now apply domain_exact).
+  destruct (reachable_covers (cells l) Ht) as (v & Hv & E).
+  assert (Hin : In (entry A p l v) (map (entry A p l) (sample A p l))) by (now apply in_map).
+  rewrite (observation_invariant l Ht (reachable_sound _ _ _ _ Hv) E) in Ho.
   destruct (locate (matching k) _ _ Hin (proj2 (eqv_spec _ _) Ho))
     as (r & Hr & Hrow & Hk).
-  rewrite Hr. apply in_map_iff in Hrow as [u [<- Hu]]. apply domain_exact in Hu.
-  rewrite entry_correct. apply H; auto. rewrite Ho. now apply eqv_spec.
+  rewrite Hr. apply in_map_iff in Hrow as [u [<- Hu]]. unfold sample in Hu.
+  apply reachable_sound in Hu. rewrite entry_correct. apply H; auto.
+  rewrite (observation_invariant l Ht (reachable_sound _ _ _ _ Hv) E),Ho. now apply eqv_spec.
 Qed.
 Theorem controller_exact A p l : feasible A p l <-> exists f, realizes A p l f.
 Proof.
@@ -134,13 +137,13 @@ Definition inspect_history A p l ts t :=
   then first_some (conflict A p l t) ts
   else Some (Lost t).
 Definition diagnose A p l :=
-  let ts := domain A p in first_some (inspect_history A p l ts) ts.
+  let ts := sample A p l in first_some (inspect_history A p l ts) ts.
 Theorem diagnostic_sound A p l w :
   diagnose A p l = Some w -> refutes A p l w.
 Proof.
-  intro H. apply first_some_yes in H as [t [Ht H]]. apply domain_exact in Ht.
+  intro H. apply first_some_yes in H as [t [Ht H]]. unfold sample in Ht. apply reachable_sound in Ht.
   unfold inspect_history in H. destruct (local l p t) eqn:Et; cbn [available] in H.
-  - apply first_some_yes in H as [u [Hu H]]. apply domain_exact in Hu.
+  - apply first_some_yes in H as [u [Hu H]]. unfold sample in Hu. apply reachable_sound in Hu.
     unfold conflict in H. destruct (eqv _ _) eqn:E; [|discriminate].
     apply eqv_spec in E. destruct (find _ _) eqn:Hf; [|discriminate].
     injection H as <-. apply find_some in Hf as [_ He].
@@ -149,13 +152,23 @@ Proof.
 Qed.
 Theorem diagnostic_complete A p l : diagnose A p l = None -> feasible A p l.
 Proof.
-  intro H. assert (G : forall t, denotes A p t ->
-      (exists fs, local l p t = Some fs) /\ first_some (conflict A p l t) (domain A p) = None).
-  { intros t Ht. apply domain_exact in Ht.
+  intro H. assert (G : forall t, In t (sample A p l) ->
+      (exists fs, local l p t = Some fs) /\ first_some (conflict A p l t) (sample A p l) = None).
+  { intros t Ht.
     pose proof (first_some_no _ _ H t Ht) as Hg. unfold inspect_history in Hg.
     destruct (local l p t); [split; eauto|discriminate]. }
-  split; [intros t Ht; apply G; assumption|]. intros t u Ht Hu Ho e.
-  pose proof (first_some_no _ _ (proj2 (G _ Ht)) u (proj2 (domain_exact A p u) Hu)) as He.
+  split.
+  { intros t Ht. destruct (reachable_covers (cells l) Ht) as (v & Hv & E).
+    destruct (proj1 (G _ Hv)) as [fs Hfs].
+    destruct (local_invariant l (reachable_sound _ _ _ _ Hv) Ht (eq_sym E) Hfs) as (gs & Hg & _).
+    now exists gs. }
+  intros t u Ht Hu Ho e.
+  destruct (reachable_covers (cells l) Ht) as (v & Hv & Et).
+  destruct (reachable_covers (cells l) Hu) as (w & Hw & Eu).
+  pose proof (first_some_no _ _ (proj2 (G _ Hv)) w Hw) as He.
+  apply reachable_sound in Hv,Hw.
+  rewrite (observation_invariant l Ht Hv Et),(observation_invariant l Hu Hw Eu) in Ho.
+  rewrite (answer_invariant l e Ht Hv Et),(answer_invariant l e Hu Hw Eu).
   unfold conflict in He. rewrite (proj2 (eqv_spec _ _) Ho) in He.
   destruct (find _ _) eqn:E; [discriminate|].
   destruct (in_dec event_dec e (alphabet A)) as [Hin|Hout].

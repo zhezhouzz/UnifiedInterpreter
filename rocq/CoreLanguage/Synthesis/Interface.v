@@ -1,5 +1,5 @@
 From Stdlib Require Import List Bool PeanoNat Lia.
-From UnifiedInterpreter.CoreLanguage.Synthesis Require Export Programs.
+From UnifiedInterpreter.CoreLanguage.Synthesis Require Export Reachability.
 Import ListNotations.
 Set Implicit Arguments.
 
@@ -8,17 +8,19 @@ Definition possible A p o v := exists t, denotes A p (t ++ [issue o v]).
 Definition values_from (ts : list (list event)) o :=
   nodup Nat.eq_dec
     (map payload (filter (matches (phase o false)) (concat ts))).
-Definition values A p := values_from (domain A p).
+Definition values A p := values_from (reachable A p []).
 Theorem values_exact A p o v : In v (values A p o) <-> possible A p o v.
 Proof.
   unfold values,values_from,possible. rewrite nodup_In,in_map_iff. split.
   - intros [[a b n] [Hv H]]. apply filter_In in H as [Hin He].
     apply matches_phase in He. unfold point in He; cbn in He,Hv. inversion He; subst.
-    apply in_concat in Hin as [t [Ht Hx]]. apply domain_exact in Ht.
+    apply in_concat in Hin as [t [Ht Hx]]. apply reachable_sound in Ht.
     apply in_split in Hx as [u [w ->]]. exists u. apply denotes_prefix with w.
     rewrite <- app_assoc. exact Ht.
   - intros [t H]. exists (issue o v). split; [reflexivity|]. apply filter_In; split.
-    + apply in_concat. exists (t ++ [issue o v]). split; [now apply domain_exact|].
+    + destruct (reachable_covers [] H) as (u & Hu & Eq).
+      apply in_concat. exists u. split; [assumption|].
+      apply (proj1 (same_members H (reachable_sound _ _ _ _ Hu) Eq _)).
       apply in_or_app; right; now left.
     + apply matches_phase. reflexivity.
 Qed.
@@ -57,7 +59,7 @@ Theorem dynamic_iff A p o :
     exists x y, possible A p o x /\ possible A p o y /\ x<>y.
 Proof.
   setoid_rewrite <- values_exact. pose proof (NoDup_nodup Nat.eq_dec
-    (map payload (filter (matches (phase o false)) (concat (domain A p))))) as H.
+    (map payload (filter (matches (phase o false)) (concat (reachable A p []))))) as H.
   change (NoDup (values A p o)) in H. destruct (values A p o) as [|x [|y xs]].
   - cbn. split; [discriminate|intros (? & ? & [] & _)].
   - cbn. split; [discriminate|intros (a & b & [<-|[]] & [He|[]] & Hn); contradiction].
@@ -70,11 +72,27 @@ Qed.
    没有完成字母的调用在发起处结束。 *)
 Inductive timing := Atomic | Split | Await.
 Definition has_end A o := existsb (matches (phase o true)) (alphabet A).
+Definition bypass A p ts o :=
+  existsb (fun t => existsb (fun e => admitted A p t e && overlapb o t e) (alphabet A)) ts.
+Theorem bypass_exact A p o :
+  bypass A p (reachable A p []) o = true <-> need_early A p o.
+Proof.
+  unfold bypass. rewrite existsb_exists. split.
+  - intros [t [Ht H]]. apply reachable_sound in Ht. apply existsb_exists in H as [e [_ He]].
+    rewrite andb_true_iff, admitted_exact in He by assumption.
+    unfold overlapb in He; rewrite andb_true_iff, open_at_exact in He. now exists t,e.
+  - intros (t & e & H & [Ho He]). apply denotes_snoc in H as [Ht [Ha Hp]].
+    destruct (reachable_covers [] Ht) as (u & Hu & E). exists u. split; [assumption|].
+    apply reachable_sound in Hu. apply existsb_exists. exists e. split; [apply Ha|].
+    rewrite <- (same_permission Ht Hu E). unfold overlapb.
+    rewrite !andb_true_iff, open_at_exact, admitted_exact, denotes_snoc by assumption.
+    unfold outstanding. rewrite <- !(same_points Ht Hu E). auto.
+Qed.
 Definition mode A p o : timing :=
-  if has_end A o then if early A p o then Split else Await else Atomic.
+  if has_end A o then if bypass A p (reachable A p []) o then Split else Await else Atomic.
 Theorem split_iff A p o : mode A p o = Split <-> has_end A o = true /\ need_early A p o.
 Proof.
-  unfold mode. rewrite <- early_exact. destruct (has_end A o), (early A p o); intuition congruence.
+  unfold mode. rewrite <- bypass_exact. destruct (has_end A o), (bypass A p _ o); intuition congruence.
 Qed.
 
 (* 从一个合法前缀中计算所有不能被延迟回复阻止的同分支发起。 *)
@@ -83,7 +101,7 @@ Definition compatible A p (kind : slot -> timing) :=
 Theorem boundary_safe A p : compatible A p (mode A p).
 Proof.
   intros o t e H Hover. unfold mode.
-  assert (He : early A p o = true) by (apply early_exact; now exists t,e).
+  assert (He : bypass A p (reachable A p []) o = true) by (apply bypass_exact; now exists t,e).
   rewrite He; now destruct (has_end A o).
 Qed.
 Theorem forced_split A p kind :
@@ -109,13 +127,12 @@ Proof.
 Qed.
 
 Definition describe A p ts o :=
-  let cont := existsb (fun t =>
-       existsb (fun e => admitted A p t e && overlapb o t e) (alphabet A)) ts in
+  let cont := bypass A p ts o in
   Desc (choose (values_from ts o))
     (if has_end A o then if cont then Split else Await else Atomic).
 Definition table := list (slot * descriptor).
 Definition derive A p : table :=
-  let ts := domain A p in
+  let ts := reachable A p [] in
   map (fun o => (o, describe A p ts o)) (nodup slot_dec (map owner (alphabet A))).
 Fixpoint lookup (xs : table) (o : slot) :=
   match xs with
