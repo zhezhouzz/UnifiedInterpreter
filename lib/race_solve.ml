@@ -44,8 +44,9 @@ let encode ?timeout_ms schedule =
         (match action with Scalar_wait k -> flag_event k false n
          | Immediate (Set keys) -> List.iter (fun k -> flag_event k true n) keys
          | Immediate (Wait_peers keys) -> List.iter (fun k -> flag_event k false n) keys | _ -> ())
-    | Finish { item; submit; earlier; _ } ->
+    | Finish { item; submit; earlier; after; _ } ->
         requires n submit;
+        List.iter (requires n) after;
         List.iter (fun a -> match item, item_at schedule a with
           | (Set _ | Bar), _ | _, (Wait _ | Wait_peers _ | Bar) -> requires n a
           | _ -> ()) earlier;

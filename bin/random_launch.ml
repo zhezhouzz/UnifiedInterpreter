@@ -55,8 +55,8 @@ let generate ~seed ~source ~stage ast =
     | Some path -> path | None -> Attention_runtime.Parser.project_root (Sys.getcwd ()) in
   let profiles = Yojson.Safe.from_file (Filename.concat root "benchmarks/scheduler/launch-profiles.json") in
   let digest = Digestif.SHA256.(to_hex (digest_string source)) in
-  let config = match J.member (stage ^ "/" ^ digest) profiles with
-    | `Null -> generic rng ast
+  let matched_profile, config = match J.member (stage ^ "/" ^ digest) profiles with
+    | `Null -> false, generic rng ast
     | profile ->
         let initialized = Hashtbl.create 8 in
         let stream spec =
@@ -76,10 +76,12 @@ let generate ~seed ~source ~stage ast =
             | _ -> arg in
           let args = List.map2 argument (A.entry ast entry).arguments (J.member "arguments" spec |> J.to_list) in
           replace "arguments" (`List args) spec in
-        replace "streams" (`List (List.map stream (J.member "streams" profile |> J.to_list))) profile in
+        true, replace "streams" (`List (List.map stream (J.member "streams" profile |> J.to_list))) profile in
+  let explicit_capacity = J.member "capacity" config <> `Null in
   let capacity = Option.value ~default:1 (J.member "capacity" config |> J.to_int_option) in
   let config = replace "stage" (`String stage) config in
   let launch = Hivm_trace.Mlir.Launch.bind ~configuration:config ast in
   let capacity = if Hivm_trace.Mlir_device.required launch then 1
+    else if matched_profile && explicit_capacity then capacity
     else capacity + Random.State.int rng 2 in
   replace "capacity" (`Int capacity) config

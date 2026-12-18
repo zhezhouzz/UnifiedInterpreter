@@ -72,14 +72,26 @@ let run op args ~combine =
        let hivm=op.opcode="hivm.hir.vreduce" in
        let axes_=dims op (if hivm then "reduce_dims" else "dimensions") in
        let kind=if hivm then String.lowercase_ascii (enum op (if attr op "kind"=`Null then "arith" else "kind")) else "" in
-       if hivm then unary (fun _->float (match kind with "sum"->0. | "max"->neg_infinity | _->invalid_arg "unknown reduction"));
+       if hivm then (
+         let init = match dst.element, kind with
+           | Integer bits, "sum" -> Scalar (Mlir_scalar.int bits Z.zero)
+           | Integer bits, "max" -> Scalar (Mlir_scalar.int bits (Z.neg (Z.shift_left Z.one (max 0 (bits - 1)))))
+           | Integer bits, "min" -> Scalar (Mlir_scalar.int bits (Z.pred (Z.shift_left Z.one (max 0 (bits - 1)))))
+           | _, "sum" -> float 0.
+           | _, "max" -> float neg_infinity
+           | _, "min" -> float infinity
+           | _ -> invalid_arg "unknown reduction" in
+         unary (fun _ -> init));
+       let comb = if hivm then (match kind with
+         | "sum" -> "add" | "max" -> "max_signed" | "min" -> "min_signed"
+         | _ -> invalid_arg "unknown reduction") else "" in
        for i=0 to size src.shape-1 do
          let coord=axes src.shape i in
          let target=List.filter_map Fun.id (List.mapi (fun j x->if List.mem j axes_ then
            (if hivm then Some 0 else None) else Some x) coord) in
          let offset=position dst target in
          let v=get src i and old=read dst offset in
-         write dst offset (if hivm then binary (if kind="sum" then "add" else "maxf") v old else combine v old)
+         write dst offset (if hivm then binary comb v old else combine v old)
        done
    | ("linalg.elemwise_binary"|"hfusion.elemwise_binary"),[a;b] -> binary_map (enum op "fun") a b
    | ("hivm.hir.vadd"|"hivm.hir.vsub"|"hivm.hir.vmul"|"hivm.hir.vdiv"|"hivm.hir.vand"

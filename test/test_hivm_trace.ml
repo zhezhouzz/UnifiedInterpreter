@@ -174,7 +174,8 @@ let boundary () =
     match (H.generate (Concrete backend) (register pipes bindings)).races with
     | [r] ->
         let left,right = check_pair ast r in
-        assert (left > 0 && right > 0);
+        (* PIPE_ALL completes all barrier tasks before subsequent op0 finishes. *)
+        assert (left = 0 && right = 0);
         assert (r.second.phase = Execute (Some S) && r.second.location.origin.opcode = "memref.store");
         (match (List.hd r.forward).phase with
          | Submit [a;b] -> assert (a.pipe = MTE2 && b.pipe = V && a.id <> b.id)

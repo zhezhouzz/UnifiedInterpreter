@@ -23,7 +23,7 @@ let guided state capacity completed choose entries =
   let open Dispatch in
   let n=Array.length entries in
   let issue=Array.make n None and pending=Array.make n [] in
-  let tokens=Hashtbl.create 32 and occurrences=Hashtbl.create 64 in
+  let tokens=Hashtbl.create 32 and occurrences=Hashtbl.create 64 and fence_id=ref 0 in
   let count k=Option.value (Hashtbl.find_opt tokens k) ~default:0 in
   let enabled=function Work _ | Barrier->true | Set ks->List.for_all (fun k->count k<capacity) ks
     | Wait ks->List.for_all (fun k->count k>0) ks in
@@ -43,8 +43,10 @@ let guided state capacity completed choose entries =
       | Fence (site,pipes)->Some (fun (k:(a,unit) continuation)->
           let event=ticket i site "ALL" Submit in
           let deliver ()=
+            incr fence_id;
+            let group=Some !fence_id in
             let barriers=List.map (fun pipe->
-              ticket i site pipe Complete,Barrier,(fun ()->incr completed)) pipes in
+              ticket i site pipe Complete,Barrier,group,(fun ()->incr completed)) pipes in
             pending.(i)<-pending.(i)@barriers;
             continue k () in
           issue.(i)<-Some (event,(fun ()->true),deliver))
@@ -57,7 +59,7 @@ let guided state capacity completed choose entries =
             if sync then (execute task.operation;incr completed;continue k ())
             else (
               let finish ()=execute task.operation;incr completed;if blocking then continue k () in
-              pending.(i)<-pending.(i)@[({e with phase=Complete},task.operation,finish)];
+              pending.(i)<-pending.(i)@[({e with phase=Complete},task.operation,None,finish)];
               if not blocking then continue k ()) in
           issue.(i)<-Some (e,ready,deliver))
       | _->None)}) in
@@ -66,10 +68,18 @@ let guided state capacity completed choose entries =
     let choices=ref [] in
     Array.iteri (fun i tasks->
       let prior=Hashtbl.create 7 and guards=Hashtbl.create 7 in
-      List.iter (fun (e,op,finish)->
-        if enabled op && not (Hashtbl.mem guards e.pipe) &&
+      let any_earlier=ref false and first_fence=ref None in
+      List.iter (fun (e,op,group,finish)->
+        let fence_ok=match group with
+          | None -> !first_fence=None
+          | Some g ->
+              let ok= !first_fence=Some g || (not !any_earlier && !first_fence=None) in
+              if !first_fence=None then first_fence:=Some g;
+              ok in
+        if group=None then any_earlier:=true;
+        if fence_ok && enabled op && not (Hashtbl.mem guards e.pipe) &&
            (match op with Set _|Barrier->not (Hashtbl.mem prior e.pipe) | _->true) then
-          choices:=(e,(fun ()->pending.(i)<-List.filter (fun (x,_,_)->x<>e) pending.(i);finish ()))::!choices;
+          choices:=(e,(fun ()->pending.(i)<-List.filter (fun (x,_,_,_)->x<>e) pending.(i);finish ()))::!choices;
         Hashtbl.replace prior e.pipe ();
         (match op with Wait _|Barrier->Hashtbl.replace guards e.pipe ()|_->())) tasks;
       match issue.(i) with Some (e,ready,f) when ready ()->
@@ -78,7 +88,7 @@ let guided state capacity completed choose entries =
     | []->
         let blocked=Array.to_list (Array.mapi (fun i tasks->
           let describe e=Printf.sprintf "stream %d %s %s" i e.pipe e.site in
-          List.map (fun (e,_,_)->describe e) tasks @
+          List.map (fun (e,_,_,_)->describe e) tasks @
           Option.to_list (Option.map (fun (e,_,_)->describe e) issue.(i))) pending) |> List.concat in
         if blocked=[] then Returned else Deadlock blocked
     | actions->let selected=choose (List.map fst actions) in

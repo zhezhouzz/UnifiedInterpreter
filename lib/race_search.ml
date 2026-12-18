@@ -52,8 +52,8 @@ let precedence schedule =
     | Emit {action;predecessors} ->
         List.iter (require n) predecessors;
         (match action with Scalar_wait k -> touch k false n | Immediate x -> item n x | _ -> ())
-    | Finish {item=x;submit;pipe;_} ->
-        require n submit; item n x;
+    | Finish {item=x;submit;pipe;after;_} ->
+        require n submit; List.iter (require n) after; item n x;
         let key=node.id.stream,pipe in
         let guard,pending=Option.value (Hashtbl.find_opt queues key) ~default:(None,[]) in
         (* 通知和屏障完成时已经包含此前所有完成事件；每个等待包含此前的等待。 *)

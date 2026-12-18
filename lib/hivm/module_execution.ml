@@ -27,7 +27,9 @@ let next_trace ?db_path ?timeout_ms ?max_steps ?(backend=Precedence.Bfs) ~stage 
   let analyze ~timeout_ms =
     let deadline = Unix.gettimeofday () +. float timeout_ms /. 1000. in
     try Mlir_trace.report_for_launch ~configuration ~timeout_ms stage backend ast with
-    | Device_value.Subview_out_of_bounds _ ->
+    | Device_value.Subview_out_of_bounds _
+    | Device_eval.Invalid_indirect_address _
+    | Race_report.Schedule.Uninitialized_descriptor _ ->
         (* 子视图可以在第一次内存读写前越界，按源程序执行顺序记录终止事件。 *)
         let run select = execute (fun options ->
           if Unix.gettimeofday () >= deadline then raise (Delivery.Incomplete "scheduler request timed out");

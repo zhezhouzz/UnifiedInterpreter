@@ -76,8 +76,10 @@ let run_module ?choose ?(quiet=false) ?trace ?on_read ?on_bounds ?(max_steps=10_
     let length=Bytes.length s.data in
     if need>length then (
       let data=Bytes.extend s.data 0 (need-length) in
+      let init=Bytes.extend s.initialized 0 (need-length) in
       Bytes.fill data length (need-length) '\000';
-      s.data<-data);
+      Bytes.fill init length (need-length) '\001';
+      s.data<-data; s.initialized<-init);
     s in
   (match J.member "local_initial" configuration with
    | `Null->()
@@ -98,6 +100,23 @@ let run_module ?choose ?(quiet=false) ?trace ?on_read ?on_bounds ?(max_steps=10_
     Array.of_list (List.map (fun (s:C.stream)->
       List.filter_map (fun pipe->if List.mem (L.pipe_id pipe) s.pipes then Some (C.Device.pipe_name pipe)
         else None) C.Device.[V;MTE2;MTE3;FIX;MTE1;M]) program.streams)) in
+  let written_allocs=lazy (
+    let lowered=L.lower_with_launch ~allow_prefix:true ast launch in
+    let src_map=Hashtbl.create 32 in
+    List.iter (fun ((s,site),(src:L.source))->Hashtbl.replace src_map (s,site) src.origin.path) lowered.sources;
+    let written=Hashtbl.create 32 in
+    let footprint stream_id pipe op args=
+      let fp=lowered.program.footprint stream_id pipe op args in
+      List.iter (function
+        | C.Allocated occ,_ ->
+            Option.iter (fun p->Hashtbl.replace written (occ.stream,p) ())
+              (Hashtbl.find_opt src_map (occ.stream,occ.site))
+        | _->()) fp.writes;
+      fp in
+    (try ignore (Race_report.prefix_schedule ~capacity:launch.capacity {lowered.program with footprint})
+     with Device_value.Subview_out_of_bounds _ | Device_eval.Invalid_indirect_address _
+        | Race_report.Schedule.Uninitialized_descriptor _ | Invalid_argument _ -> ());
+    written) in
   let controls=Array.map (fun _->Hashtbl.create 4) streams in
   let peers=Array.map (fun (s:Launch.stream)->
     let neighbors sending=match launch.edges with
@@ -115,17 +134,29 @@ let run_module ?choose ?(quiet=false) ?trace ?on_read ?on_bounds ?(max_steps=10_
       let types,total=L.function_types body in
       let ty id=Mlir_memory.type_of ast (Hashtbl.find types id) in
       let shaped id=Mlir_memory.shaped ast (Hashtbl.find types id) in
-      let rec block path (b:M.block) =
+      let rec rotates (op:M.operation) =
+        if op.opcode="hivm.hir.pointer_cast" then (match L.attribute op "operandSegmentSizes" with
+          | `List [`Int n;_] -> n>1
+          | _ -> List.length op.operands > 1+List.length (List.filter Option.is_none (shaped (fst (List.hd op.results))).shape))
+        else not (List.mem op.opcode ["scf.for";"scf.while"]) &&
+          List.exists (List.exists (fun (cb:M.block) -> List.exists rotates cb.body)) op.regions in
+      let rec block ?(loop_body=false) path (b:M.block) =
+        let has_counter=List.exists (fun (op:M.operation) -> op.opcode="hivm.hir.multi_buffer_counter") b.body
+          || (loop_body && List.exists rotates b.body) in
         let body=List.mapi (fun i op->operation (path@[i]) op) b.body |> Array.of_list in
-        fun frame nested ordinal args ->
+        fun counters frame nested ordinal args ->
+          let ordinal=if has_counter then (
+            let c=Option.value (Hashtbl.find_opt counters path) ~default:0 in
+            Hashtbl.replace counters path (c+1); c) else ordinal in
           env_bind frame b.arguments args;
           let rec walk i=if i=Array.length body then [] else
-            match body.(i) frame nested ordinal with Some values->values | None->walk (i+1) in walk 0
+            match body.(i) counters frame nested ordinal with Some values->values | None->walk (i+1) in walk 0
       and operation path (op:M.operation) =
         incr site_count; let internal_event= - !site_count in
         let code=op.opcode and attr=L.attribute op in
         let site=Dispatch.site entry path code in
-        let regions=List.mapi (fun i blocks->Array.of_list (List.mapi (fun j child->block (path@[i;j]) child) blocks)) op.regions
+        let loop_body=List.mem code ["scf.for";"scf.while"] in
+        let regions=List.mapi (fun i blocks->Array.of_list (List.mapi (fun j child->block ~loop_body (path@[i;j]) child) blocks)) op.regions
           |> Array.of_list in
         let result_id ()=fst (List.hd op.results) in
         let shape ()=shaped (result_id ()) in
@@ -144,10 +175,10 @@ let run_module ?choose ?(quiet=false) ?trace ?on_read ?on_bounds ?(max_steps=10_
                 raise (Out_of_bounds (location ^ reason)) in
           {src with base=src.origin+Z.to_int view.offset*width src.element;
                     shape=Array.of_list view.shape;strides=dims view.strides} in
-        let f frame nested ordinal args =
+        let f counters frame nested ordinal args =
           let stream=streams.(state.current_pid) in
           let core=stream.location in
-          let reg i args=regions.(i).(0) frame nested ordinal args in
+          let reg i args=regions.(i).(0) counters frame nested ordinal args in
           let work pipe f=if nested || pipe="S" then f () else
             Q.submit pipe site (Q.Work (fun ()->mapped (fun ()->current:=site;f ()))) in
           let target=if launch.hfusion then "HFUSION_ASYNC" else "S" in
@@ -166,11 +197,11 @@ let run_module ?choose ?(quiet=false) ?trace ?on_read ?on_bounds ?(max_steps=10_
           | "scf.for",lo::hi::stride::initial ->
               let step=z stride in if Z.sign step<=0 then invalid_arg "nonpositive scf.for step";
               let rec loop iv ord values=if Z.geq iv (z hi) then values else
-                loop (Z.add iv step) (ord+1) (regions.(0).(0) frame nested ord (Scalar (C.VInt iv)::values)) in
+                loop (Z.add iv step) (ord+1) (regions.(0).(0) counters frame nested ord (Scalar (C.VInt iv)::values)) in
               loop (z lo) 0 initial
           | "scf.while",vs ->
-              let rec loop ord vs=match regions.(0).(0) frame nested ord vs with
-                | test::xs when Mlir_scalar.boolean (scalar test)->loop (ord+1) (regions.(1).(0) frame nested ord xs)
+              let rec loop ord vs=match regions.(0).(0) counters frame nested ord vs with
+                | test::xs when Mlir_scalar.boolean (scalar test)->loop (ord+1) (regions.(1).(0) counters frame nested ord xs)
                 | _::xs->xs | []->invalid_arg "missing while condition" in loop 0 vs
           | ("arith.constant"),[] ->
               let v=match ty (result_id ()),attr "value" with
@@ -190,7 +221,10 @@ let run_module ?choose ?(quiet=false) ?trace ?on_read ?on_bounds ?(max_steps=10_
               [T.float (match code with "arith.addf"->x+.y | "arith.maximumf"->Float.max x y | _->Float.max_num x y)]
           | ("affine.min"|"affine.max"|"affine.apply"),vs->[Scalar (L.affine op (List.map scalar vs))]
           | ("memref.alloc"|"memref.alloca"|"tensor.empty"),vs ->
-              [Buffer (Effect.perform (H.Allocate (elem (),Mlir_memory.dimensions (shape ()).shape (List.map scalar vs))))]
+              let buf=Effect.perform (H.Allocate (elem (),Mlir_memory.dimensions (shape ()).shape (List.map scalar vs))) in
+              if Option.is_some choose then
+                buf.storage.allow_racy_uninit<-(fun ()->Hashtbl.mem (Lazy.force written_allocs) (stream.id,path));
+              [Buffer buf]
           | ("memref.cast"|"bufferization.to_tensor"|"bufferization.to_memref"|"bufferization.to_buffer"),[v]->[v]
           | ("memref.dim"|"tensor.dim"),[Buffer b;axis]->[int b.shape.(number axis)]
           | ("memref.subview"|"tensor.extract_slice"),Buffer b::dynamic -> [Buffer (slice b dynamic (shape ()).shape)]
@@ -337,7 +371,7 @@ let run_module ?choose ?(quiet=false) ?trace ?on_read ?on_bounds ?(max_steps=10_
               let scope=if op.results=[] && Array.length regions>0 && not nested then Array.copy frame else frame in
               let run ()=
                 (match args with Buffer b::_->observe b | _->());
-                let combine a b=mapped (fun ()->List.hd (regions.(0).(0) scope nested ordinal [a;b])) in
+                let combine a b=mapped (fun ()->List.hd (regions.(0).(0) counters scope nested ordinal [a;b])) in
                 Effect.perform (H.Tensor_operation (op,args,combine)) in
               if op.results<>[] then run () else (
                 let p=if launch.hfusion then target else if code="hivm.hir.vbrc" &&
@@ -350,15 +384,15 @@ let run_module ?choose ?(quiet=false) ?trace ?on_read ?on_bounds ?(max_steps=10_
           (code="memref.copy" && not launch.hfusion) ||
           (code="func.call" && attr "hivm.pipe"<>`Null && pipe op "hivm.pipe"="S") ||
           (op.results<>[] && List.mem code (L.linalg_ops@L.hfusion_ops@L.vector_ops@["hivm.hir.mmadL1";"hivm.hir.matmul"])) in
-        fun frame nested ordinal ->
+        fun counters frame nested ordinal ->
           Effect.perform (Effects.Source_step site);
           if Option.is_some choose && atomic && not nested then (Effect.perform (Q.Atomic site);current:=site);
           let args=List.map (Array.get frame) op.operands in
           if List.mem code ["func.return";"scf.yield";"scf.condition";"linalg.yield"] then Some args else
-          (env_bind frame op.results (f frame nested ordinal args);None)
+          (env_bind frame op.results (f counters frame nested ordinal args);None)
       and numeric_args args=List.map number args in
       let execute=block [] body in
-      fun nested args->execute (Array.make total (int 0)) nested 0 args in
+      fun nested args->execute (Hashtbl.create 4) (Array.make total (int 0)) nested 0 args in
     List.iter (fun (entry,fn)->if fn.M.regions<>[[]] then Hashtbl.add functions entry (prepare entry)) ast.functions;
     functions in
   let make_stream (stream:Launch.stream) =
@@ -375,6 +409,6 @@ let run_module ?choose ?(quiet=false) ?trace ?on_read ?on_bounds ?(max_steps=10_
     | None->Q.drive state launch.capacity tasks entries | Some select->Q.guided state launch.capacity tasks select entries) with
     | Q.Returned->Finished | Deadlock sites->Blocked sites
     with Out_of_bounds reason->Option.iter (fun f->f ()) on_bounds;Invalid_memory (!current^": "^reason)
-       | Memory_fault reason->Invalid_memory (!current^": "^reason) | Budget site->Step_limit site
+       | Memory_fault reason->Option.iter (fun f->f ()) on_bounds;Invalid_memory (!current^": "^reason) | Budget site->Step_limit site
        | Invalid_argument reason->invalid_arg (!current^": "^reason) in
   {status;steps= !steps;tasks= !tasks;returned;memory=Array.to_list (Array.map (fun b->b.name,b.data) banks)}

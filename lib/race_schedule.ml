@@ -13,7 +13,7 @@ end
 
 type phase =
   | Emit of { action : action; predecessors : int list }
-  | Finish of { pipe : int; item : item; submit : int; earlier : int list }
+  | Finish of { pipe : int; item : item; submit : int; earlier : int list; after : int list }
 type node = { id : occurrence; phase : phase }
 type pair = { a : int; b : int; addresses : address list }
 type allocation_check = Allocated_after of int list | Unallocated
@@ -29,6 +29,7 @@ type t = {
 
 module Addresses = Set.Make (struct type t = address let compare = compare end)
 module Indices = Set.Make (Int)
+exception Uninitialized_descriptor of string
 
 let visibility prefix schedule =
   let key node=node.id,(match node.phase with Emit _ -> None | Finish f -> Some f.pipe) in
@@ -45,17 +46,23 @@ let allocation_checks nodes =
   let reservation id= match !last with
     | Some (old,result) when old==id -> result
     | _ -> let result=Hashtbl.find_opt reserves id in last:=Some (id,result);result in
-  let access required = function
+  let written = Hashtbl.create 64 in
+  Array.iter (fun node -> match node.phase with
+    | Emit { action = Immediate (Operation (_, fp)); _ } | Finish { item = Operation (_, fp); _ } ->
+        List.iter (function (Allocated _, _ as addr) -> Hashtbl.replace written addr () | _ -> ()) fp.writes
+    | _ -> ()) nodes;
+  let access ~is_read required = function
     | Invalid_address,_ -> None
     | Input _, _ -> required
-    | Allocated id, offset ->
+    | Allocated id, offset as addr ->
+        if is_read && not (Hashtbl.mem written addr) then None else
         match reservation id with
         | Some (n, size) when offset >= 0 && offset < size -> Option.map (Indices.add n) required
         | _ -> None in
   Array.map (fun node -> match node.phase with
     | Emit { action = Immediate (Operation (_, fp)); _ } | Finish { item = Operation (_, fp); _ } ->
-        let needs = List.fold_left access (Some Indices.empty) fp.reads in
-        (match List.fold_left access needs fp.writes with
+        let needs = List.fold_left (access ~is_read:true) (Some Indices.empty) fp.reads in
+        (match List.fold_left (access ~is_read:false) needs fp.writes with
          | Some needs -> Allocated_after (Indices.elements needs)
          | None -> Unallocated)
     | _ -> Allocated_after []) nodes
@@ -160,10 +167,10 @@ let compile ?loop_bound ?pair_limit ?(capacity=1) program =
            | None -> blocked := stream :: !blocked; None)) pending in
     match !blocked with [] -> ready
     | _ when !progress -> ready @ plans (List.rev !blocked)
-    | _ -> invalid_arg "descriptor read has no reachable initialization" in
+    | _ -> raise (Uninitialized_descriptor "descriptor read has no reachable initialization") in
   List.iter (fun (stream,plan) ->
     if not (unique stream.pipes) then invalid_arg "Core_lang: duplicate pipe";
-    let previous = ref None and queues = Hashtbl.create 8 in
+    let previous = ref None and queues = Hashtbl.create 8 and active_fence = ref [] in
     List.iter (fun (id, action) ->
       let predecessors = Option.to_list !previous in
       let predecessors = match action with
@@ -174,14 +181,20 @@ let compile ?loop_bound ?pair_limit ?(capacity=1) program =
         | _ -> predecessors in
       let submit = add id (Emit { action; predecessors }) in
       previous := Some submit;
-      let enqueue pipe item =
+      let enqueue pipe item after =
         if not (List.mem pipe stream.pipes) then invalid_arg "Core_lang: undeclared pipe";
         let earlier = Option.value ~default:[] (Hashtbl.find_opt queues pipe) in
-        let completion = add id (Finish { pipe; item; submit; earlier }) in
-        Hashtbl.replace queues pipe (completion :: earlier) in
+        let completion = add id (Finish { pipe; item; submit; earlier; after }) in
+        Hashtbl.replace queues pipe (completion :: earlier);
+        completion in
       match action with
-      | Submit (pipe, item) -> enqueue pipe item
-      | Fence pipes -> List.iter (fun pipe -> enqueue pipe Bar) pipes
+      | Submit (pipe, item) -> ignore (enqueue pipe item !active_fence)
+      | Fence pipes when List.compare_length_with pipes 1 > 0 ->
+          let before = Hashtbl.fold (fun _ jobs acc -> List.rev_append jobs acc) queues !active_fence
+            |> List.sort_uniq compare in
+          let bars = List.map (fun pipe -> enqueue pipe Bar before) pipes in
+          active_fence := bars
+      | Fence pipes -> List.iter (fun pipe -> ignore (enqueue pipe Bar !active_fence)) pipes
       | _ -> ()
     ) plan.actions;
     Option.iter (function Blocked_control -> blocked_control := true
@@ -256,7 +269,8 @@ let step ?queue_position schedule state n =
   | Emit { action = Immediate item as action; _ } -> perform (Issued (id,action)) item
   | Emit { action; _ } -> advance (Issued (id, action)) state.tokens
   | Finish { submit; _ } when not (occurred state submit) -> None
-  | Finish { pipe; item; earlier; _ } ->
+  | Finish { pipe; item; earlier; after; _ } ->
+      if not (List.for_all (occurred state) after) then None else
       let position=match queue_position with
         | None -> pending_position schedule state item 0 earlier
         | Some position -> position id.stream pipe item n in

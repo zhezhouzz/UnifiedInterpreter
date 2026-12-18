@@ -185,7 +185,8 @@ let stream_plan ?loop_bound program stream =
               | _ -> invalid_arg "unsupported nested task or synchronization in asynchronous call")
               ([],[]) !actions in
             enclosing_actions := None; actions := outer;
-            issue (Submit (pipe,Operation (op,{reads;writes})))) task;
+            let item = Operation (op,{reads;writes}) in
+            issue (if scalar_endpoint stream pipe then Immediate item else Submit (pipe, item))) task;
           run (bind results values env) (1::path) iterations rest continue)
     | End -> continue []
     | Yield vs -> continue (args vs)
