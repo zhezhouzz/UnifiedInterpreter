@@ -1,0 +1,17 @@
+name = "UnifiedInterpreter"
+defaultTargets = ["CoreLanguage", "RotaryEmbedding", "Instance"]
+
+[[lean_lib]]
+name = "CoreLanguage"
+srcDir = "lean"
+globs = ["CoreLanguage.+"]
+
+[[lean_lib]]
+name = "RotaryEmbedding"
+srcDir = "artifacts/rotary_embedding"
+roots = ["Grid", "Pipeline", "Kernel", "Specification", "VectorCall", "General", "VectorEvents", "VectorProof", "Refinement", "Compiled", "RoPE"]
+
+[[lean_lib]]
+name = "Instance"
+srcDir = "artifacts/rotary_embedding"
+leanOptions = { rope.useBundledProjection = true }

@@ -4,12 +4,13 @@ namespace CoreTrace
 
 variable {D : Domains}
 
-def allowed (h : Hardware D) active o e :=
-  queue_law o e ∧ flag_law h active o e ∧ memory_law h o e
+def allowed (hw : Hardware D) active state event :=
+  queue_law state event ∧ flag_law hw active state event ∧ memory_law hw state event
 
-def checked (h : Hardware D) (active : List Nat) (o : Observations D) : List (Event D) → Prop
+def checked (hw : Hardware D) (active : List Nat) (state : Observations D) : List (Event D) → Prop
   | [] => True
-  | e :: rest => allowed h active o e ∧ checked h active (after h active o e) rest
+  | event :: rest =>
+    allowed hw active state event ∧ checked hw active (after hw active state event) rest
 
 variable {h : Hardware D} {active : List Nat} {o : Observations D} {t u : List (Event D)}
 
@@ -26,25 +27,29 @@ theorem checked_append (H : checked h active o t) (K : checked h active (history
   | nil => exact K
   | cons e t ih => exact ⟨H.1, ih H.2 K⟩
 
-def fragment (h : Hardware D) active s o acts (post : Observations D → Prop) :=
-  ∃ t, checked h active o t ∧ (∀ e ∈ t, owner e = s) ∧
-    issued_by s t = acts ∧ post (history h active o t)
+def fragment (hw : Hardware D) active stream start actions (post : Observations D → Prop) :=
+  ∃ trace, checked hw active start trace ∧
+    (∀ event ∈ trace, owner event = stream) ∧
+    issued_by stream trace = actions ∧ post (history hw active start trace)
 
 variable {s : Nat} {xs ys : List (Action D)} {mid post : Observations D → Prop}
 
 theorem fragment_append (H : fragment h active s o xs mid)
     (K : ∀ o', mid o' → fragment h active s o' ys post) :
     fragment h active s o (xs ++ ys) post := by
-  obtain ⟨t,T,S,P,M⟩ := H
-  obtain ⟨u,J,U,V,W⟩ := K _ M
-  refine ⟨t ++ u,checked_append T J,?_,by rw [issued_append,P,V],by rw [history_append]; exact W⟩
-  intro e he
-  exact (List.mem_append.mp he).elim (S e) (U e)
+  obtain ⟨left, leftValid, leftOwners, leftIssued, middle⟩ := H
+  obtain ⟨right, rightValid, rightOwners, rightIssued, final⟩ := K _ middle
+  refine ⟨left ++ right, checked_append leftValid rightValid, ?_, ?_, ?_⟩
+  · intro event member
+    exact (List.mem_append.mp member).elim (leftOwners event) (rightOwners event)
+  · rw [issued_append, leftIssued, rightIssued]
+  · rw [history_append]
+    exact final
 
 theorem fragment_weaken (H : fragment h active s o xs mid) (L : ∀ a, mid a → post a) :
     fragment h active s o xs post := by
-  obtain ⟨t,T,S,P,M⟩ := H
-  exact ⟨t,T,S,P,L _ M⟩
+  obtain ⟨trace, valid, owners, issued, result⟩ := H
+  exact ⟨trace, valid, owners, issued, L _ result⟩
 
 theorem fragment_nil (H : post o) : fragment h active s o [] post :=
   ⟨[],True.intro,by simp,rfl,H⟩
@@ -54,14 +59,18 @@ theorem fragment_intro (H : checked h active o t) (S : ∀ e ∈ t, owner e = s)
     fragment h active s o xs post := ⟨t,H,S,P,M⟩
 
 theorem checked_laws (H : checked h active o t) :
-    A_sync h active o t ∧ at_prefixes h active o (memory_law h) t :=
-  ⟨⟨fun a e b eq => (checked_prefixes H a e b eq).1,
-    fun a e b eq => (checked_prefixes H a e b eq).2.1⟩,
-    fun a e b eq => (checked_prefixes H a e b eq).2.2⟩
+    A_sync h active o t ∧ A_memory h active o t ∧ A_data h active o t :=
+  by
+    have valid := checked_prefixes H
+    refine ⟨⟨?_, ?_⟩, ?_⟩
+    · exact fun pre event rest eq => (valid pre event rest eq).1
+    · exact fun pre event rest eq => (valid pre event rest eq).2.1
+    · exact (memory_data_iff _ _ _ _).mp fun pre event rest eq => (valid pre event rest eq).2.2
 
 theorem checked_iff_laws : checked h active o t ↔
-    A_sync h active o t ∧ at_prefixes h active o (memory_law h) t := by
+    A_sync h active o t ∧ A_memory h active o t ∧ A_data h active o t := by
   refine ⟨checked_laws,?_⟩
+  rw [← memory_data_iff]
   induction t generalizing o with
   | nil => exact fun _ => True.intro
   | cons e t ih =>

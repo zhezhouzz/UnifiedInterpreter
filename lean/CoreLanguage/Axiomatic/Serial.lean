@@ -5,29 +5,32 @@ namespace CoreTrace.Serial
 -- 顺序调用的轨迹中，每条指令完成后才发射下一条。单元 0 保存调用的局部状态。
 variable {Op State : Type} (step : State → Op → Option State)
 
-abbrev domain (Op State : Type) : Domains := ⟨State, Op⟩
+-- 顺序模型用 .float 保存局部状态，用 .view 传递指令。
+abbrev domain (Op State : Type) : Domains where
+  float_type := State
+  view_type := Op
 
-def data (a : State) : Cell (domain Op State) := .stored (.float a)
+def data (state : State) : Cell (domain Op State) := .stored (.float state)
 
-def image (a : State) : Memory (domain Op State) :=
-  update (fun _ => none) 0 (some (data a))
+def image (state : State) : Memory (domain Op State) :=
+  update (fun _ => none) 0 (some (data state))
 
 def hardware : Hardware (domain Op State) where
-  available_stream s := s = 0
+  available_stream stream := stream = 0
   data_pipes _ := [0]
   local_edge _ _ _ := False
   block_edge _ _ _ _ := false
   has_space _ _ := False
   barrier_allowed _ _ := False
-  accessible _ a := a = 0
+  accessible _ address := address = 0
   scalar_signature _ := none
   issue_signature _ _ _ := some [.view]
   scalar_eval _ _ _ := none
   allocation _ _ _ _ _ := False
   footprint _ _ _ _ := some ([0],[0])
-  evaluate _ _ _ args inputs delta :=
-    ∃ op a b, args = [.view op] ∧ inputs = [(0,data a)] ∧
-      delta = [(0,data b)] ∧ step a op = some b
+  evaluate _ _ _ args inputs writes :=
+    ∃ op before result, args = [.view op] ∧ inputs = [(0, data before)] ∧
+      writes = [(0, data result)] ∧ step before op = some result
 
 def code : List Op → Command (domain Op State)
   | [] => .ret []
@@ -52,18 +55,21 @@ theorem typed_code (ops : List Op) :
 def item (op : Op) : Item (domain Op State) := .operation 0 [.view op] [0] [0]
 
 def send (op : Op) : Event (domain Op State) := .issued 0 (.submit 0 (item op))
-def receive (op : Op) (b : State) : Event (domain Op State) :=
-  .done 0 0 0 (item op) [(0,data b)]
+def receive (op : Op) (result : State) : Event (domain Op State) :=
+  .done 0 0 0 (item op) [(0, data result)]
 
 def frames : List (Op × State) → List (Event (domain Op State))
   | [] => []
-  | (op,b) :: log => send op :: receive op b :: frames log
+  | (op, result) :: rest => send op :: receive op result :: frames rest
 
-def call (ops : List Op) (a b : State) :=
+def call (ops : List Op) (start final : State) :=
+  let hw := hardware step
+  let memory := image start
   ∃ log : List (Op × State), log.map Prod.fst = ops ∧
-    trace_semantics (hardware step) alloc (program ops) env (image a) (frames log) ∧
-    terminated (hardware step) alloc (program ops) env (image a) (frames log) ∧
-    (history (hardware step) [0] (initial (image a)) (frames log)).contents 0 = some (data b)
+    let trace := frames log
+    trace_semantics hw alloc (program ops) env memory trace ∧
+    terminated hw alloc (program ops) env memory trace ∧
+    (history hw [0] (initial memory) trace).contents 0 = some (data final)
 
 theorem pair (op : Op) (a b : State) :
     after (hardware step) [0]
@@ -85,7 +91,7 @@ theorem pair_law (op : Op) (a b : State) :
   have mem : memory_law (hardware step)
       (after (hardware step) [0] (initial (image a)) (send op)) (receive op b) ↔
       step a op = some b := by
-    simp [memory_law,receive,item,send,after,initial,image,hardware,traverse,sample,update,data]
+    simp [memory_law,access_law,data_law,snapshot,receive,item,send,after,initial,image,hardware,traverse,sample,update,data]
   exact ⟨fun h => mem.mp h.2.2,fun h => ⟨⟨rfl,rfl⟩,rfl,mem.mpr h⟩⟩
 
 theorem finished (log : List (Op × State)) :
@@ -156,7 +162,7 @@ theorem call_iff (ops : List Op) (a b : State) :
       obtain ⟨log,eq,ck,out⟩ := (call_iff_log step _ _ _).mp ((ih _).mpr rest)
       refine ⟨(op,mid)::log,by simp [eq],?_,?_⟩
       · simp only [frames,checked,pair]
-        exact ⟨⟨True.intro,rfl,True.intro⟩,(pair_law step _ _ _).mpr first,ck⟩
+        exact ⟨⟨True.intro,rfl,True.intro,True.intro⟩,(pair_law step _ _ _).mpr first,ck⟩
       · simpa only [frames,history,List.foldl_cons,pair] using out
 
 end CoreTrace.Serial

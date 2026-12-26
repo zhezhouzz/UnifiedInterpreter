@@ -1,4 +1,4 @@
-import sys
+import argparse
 from pathlib import Path
 
 from triton._C.libtriton import ir
@@ -8,11 +8,15 @@ from triton.language.extra.tla.jit import TLASTSource
 from tla_kernels._kernels.rope import rotate
 
 
-def compile_rope(directory: Path):
+def compile_rope(directory: Path, batch: int, tokens: int, heads: int):
+    if batch <= 0 or tokens <= 0 or tokens % 4 or not 1 <= heads <= 16:
+        raise ValueError("Expected B > 0, S > 0 divisible by 4, 1 <= H <= 16")
+    if batch * (tokens // 4) >= 2**31:
+        raise ValueError("The loop bound must fit in a signed i32")
     target = GPUTarget("npu", "Ascend950PR_9579", 32)
     source = TLASTSource(
         rotate, {"X": "*fp32", "CS": "*fp32", "OUT": "*fp32"},
-        constexprs={"B": 1, "S": 4, "H": 1},
+        constexprs={"B": batch, "S": tokens, "H": heads},
     )
     backend = make_backend(target)
     options = backend.parse_options(source.parse_options())
@@ -36,4 +40,10 @@ def compile_rope(directory: Path):
 
 
 if __name__ == "__main__":
-    compile_rope(Path(sys.argv[1]))
+    parser = argparse.ArgumentParser()
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("--batch", type=int, required=True)
+    parser.add_argument("--tokens", type=int, required=True)
+    parser.add_argument("--heads", type=int, required=True)
+    args = parser.parse_args()
+    compile_rope(args.directory, args.batch, args.tokens, args.heads)

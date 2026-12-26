@@ -1,192 +1,130 @@
-import CoreLanguage.Axiomatic.Events
+import CoreLanguage.Axiomatic.Synchronization
+import CoreLanguage.Axiomatic.DataFlow
 
 namespace CoreTrace
 
-structure Key where
-  is_block : Bool
-  receiver : Nat
-  source : Nat
-  target : Endpoint
-  flag : Nat
-  deriving DecidableEq
+variable {domains : Domains}
 
-variable {D : Domains}
+abbrev A_control (hw : Hardware domains) := candidate hw
 
-def addressed (h : Hardware D) (active : List Nat) (s : Nat) (cross : Bool)
-    (p : Nat) (q : Endpoint) (e : Nat) :=
-  (if cross then active.filter (fun t => h.block_edge s p t q) else [s]).map
-    fun t => Key.mk cross t p q e
+/-- 轨迹允许在程序执行中途结束。每个事件都在此前的历史上检查。 -/
+def trace_semantics (hw : Hardware domains) (alloc : Allocator domains) (program : Program domains)
+    (env : Nat → Environment domains) (memory : Memory domains) (trace : List (Event domains)) : Prop :=
+  let streams := program.map Prod.fst
+  let start := initial memory
+  A_control hw alloc program env trace ∧
+  A_sync hw streams start trace ∧
+  A_memory hw streams start trace ∧
+  A_data hw streams start trace
 
-def barriers (h : Hardware D) (s : Nat) : Barrier → List Nat
-  | .pipe p => [p]
-  | .all => h.data_pipes s
+def program_semantics (hw : Hardware domains) (params : Nat → Context) (program : Program domains)
+    (env : Nat → Environment domains) (memory : Memory domains) (trace : List (Event domains)) : Prop :=
+  well_formed hw params program ∧
+  (∀ stream varId, stream ∈ program.map Prod.fst →
+    (env stream varId).map category_of = params stream varId) ∧
+  ∃ alloc, trace_semantics hw alloc program env memory trace
 
-def open_item : Item D → Bool
-  | .waitItem .. | .barItem => false
-  | _ => true
+def controls_finished (hw : Hardware domains) alloc (program : Program domains)
+    (env : Nat → Environment domains) trace :=
+  ∀ entry ∈ program,
+    let (stream, command) := entry
+    control_plan hw alloc stream command (env stream) = (issued_by stream trace, true)
 
-def remove_at {α : Type} (j : Nat) (xs : List α) := xs.take j ++ xs.drop (j+1)
+def terminated (hw : Hardware domains) alloc program env memory trace :=
+  controls_finished hw alloc program env trace ∧
+    ∀ stream pipe, (history hw (program.map Prod.fst) (initial memory) trace).pending stream pipe = []
 
-def commit (m : Memory D) (writes : Patch D) :=
-  writes.foldl (fun mem av => update mem av.1 (some av.2)) m
+/-- 各实例的轨迹独立。合法性和终止性共享同一份程序、硬件和初始状态。 -/
+structure GridExecution (domains : Domains) (size : Nat) where
+  hw : Hardware domains
+  alloc : Allocator domains
+  program : Fin size → Program domains
+  env : Nat → Environment domains
+  memory : Memory domains
 
-def sample (m : Memory D) (loc : Nat) := (m loc).map (loc, ·)
+namespace GridExecution
+variable {size : Nat} (run : GridExecution domains size)
+    (traces : Fin size → List (Event domains))
 
-@[ext] structure Observations (D : Domains) where
-  pending : Nat → Nat → List (Item D)
-  token : Key → Bool
-  contents : Memory D
+def Launch : Prop :=
+  ∀ block, trace_semantics run.hw run.alloc (run.program block) run.env run.memory (traces block)
 
-def initial (m : Memory D) : Observations D := ⟨fun _ _ => [], fun _ => false, m⟩
+def DoneGrid : Prop :=
+  ∀ block, terminated run.hw run.alloc (run.program block) run.env run.memory (traces block)
 
-def arrival (h : Hardware D) (u : Nat) (a : Action D) (s p : Nat) : List (Item D) :=
-  match a with
-  | .submit r i => if s == u && p == r then [i] else []
-  | .fence b => if s == u && (barriers h u b).contains p then [.barItem] else []
-  | _ => []
+end GridExecution
 
-def bits (h : Hardware D) (active : List Nat) (token : Key → Bool)
-    (e : Event D) (k : Key) : Bool :=
-  match e with
-  | .issued s (.scalarWait p f) => if k = ⟨true,s,p,.scalarEnd,f⟩ then false else token k
-  | .done s p _ (.setItem cross q f) _ =>
-    if k ∈ addressed h active s cross p q f then true else token k
-  | .done s q _ (.waitItem cross p f) _ =>
-    if k = ⟨cross,s,p,.data q,f⟩ then false else token k
-  | _ => token k
+def deadlocked (hw : Hardware domains) program env memory trace :=
+  (∃ alloc, trace_semantics hw alloc program env memory trace) ∧
+  ¬ (∃ alloc, trace_semantics hw alloc program env memory trace ∧
+              terminated hw alloc program env memory trace) ∧
+  ∀ event alloc, ¬ trace_semantics hw alloc program env memory (trace ++ [event])
 
-def after (h : Hardware D) (active : List Nat) (o : Observations D) (e : Event D) :
-    Observations D where
-  pending s p := match e with
-    | .issued u a => o.pending s p ++ arrival h u a s p
-    | .done u r j _ _ =>
-      if s == u && p == r then remove_at j (o.pending s p) else o.pending s p
-  token := bits h active o.token e
-  contents := match e with
-    | .issued _ (.reserve _ _ ls _) => commit o.contents (ls.map (·, .uninit))
-    | .done _ _ _ _ writes => commit o.contents writes
-    | _ => o.contents
+def opened_access (state : Observations domains) stream pipe position reads writes :=
+  let queue := state.pending stream pipe
+  ∃ opcode args, queue[position]? = some (.operation opcode args reads writes) ∧
+    (queue.take position).all open_item = true
 
-def history (h : Hardware D) (active : List Nat) (o : Observations D) (t : List (Event D)) :=
-  t.foldl (after h active) o
+def race (state : Observations domains) :=
+  ∃ stream₁ pipe₁ pos₁ stream₂ pipe₂ pos₂ reads₁ writes₁ reads₂ writes₂ addr,
+    (stream₁, pipe₁, pos₁) ≠ (stream₂, pipe₂, pos₂) ∧
+    opened_access state stream₁ pipe₁ pos₁ reads₁ writes₁ ∧
+    opened_access state stream₂ pipe₂ pos₂ reads₂ writes₂ ∧
+    ((addr ∈ writes₁ ∧ addr ∈ reads₂ ++ writes₂) ∨ (addr ∈ reads₁ ∧ addr ∈ writes₂))
 
-theorem history_append (h : Hardware D) active o t u :
-    history h active o (t ++ u) = history h active (history h active o t) u :=
-  List.foldl_append
-
-def position_ok (q : List (Item D)) (j : Nat) : Item D → Bool
-  | .setItem .. | .barItem => j == 0
-  | _ => (q.take j).all open_item
-
-def queue_law (o : Observations D) : Event D → Prop
-  | .done s p j i _ => (o.pending s p)[j]? = some i ∧ position_ok (o.pending s p) j i = true
-  | _ => True
-
-def flag_ok (h : Hardware D) (active : List Nat) (o : Observations D) : Event D → Bool
-  | .issued s (.scalarWait p f) => o.token ⟨true,s,p,.scalarEnd,f⟩
-  | .done s p _ (.setItem cross q f) _ =>
-    (addressed h active s cross p q f).all fun k => !(o.token k)
-  | .done s q _ (.waitItem cross p f) _ => o.token ⟨cross,s,p,.data q,f⟩
-  | _ => true
-
-def flag_law (h : Hardware D) active o e := flag_ok h active o e = true
-
-def memory_law (h : Hardware D) (o : Observations D) : Event D → Prop
-  | .issued s (.reserve space dims ls v) => h.allocation s space dims ls v ∧
-    ∀ a ∈ ls, o.contents a = none
-  | .done s p _ (.operation f args r w) delta =>
-    (∀ a ∈ r ++ w, h.accessible s a ∧ ∃ v, o.contents a = some v) ∧
-    (delta.map Prod.fst).Nodup ∧ (∀ a ∈ delta.map Prod.fst, a ∈ w) ∧
-    ∃ inputs, traverse (sample o.contents) r = some inputs ∧ h.evaluate s p f args inputs delta
-  | .done _ _ _ _ delta => delta = []
-  | _ => True
-
-def at_prefixes (h : Hardware D) active o (test : Observations D → Event D → Prop) t :=
-  ∀ pre e post, t = pre ++ e :: post → test (history h active o pre) e
-
-def A_sync (h : Hardware D) active o t :=
-  at_prefixes h active o queue_law t ∧ at_prefixes h active o (flag_law h active) t
-
-def trace_semantics (h : Hardware D) alloc (P : Program D) env m t :=
-  let streams := P.map Prod.fst
-  candidate h alloc P env t ∧ A_sync h streams (initial m) t ∧
-    at_prefixes h streams (initial m) (memory_law h) t
-
-def program_semantics (h : Hardware D) (params : Nat → Context) (P : Program D)
-    (env : Nat → Environment D) m t :=
-  well_formed h params P ∧
-  (∀ s x, s ∈ P.map Prod.fst → (env s x).map category_of = params s x) ∧
-  ∃ alloc, trace_semantics h alloc P env m t
-
-def controls_finished (h : Hardware D) alloc (P : Program D) (env : Nat → Environment D) t :=
-  ∀ sc ∈ P, control_plan h alloc sc.1 sc.2 (env sc.1) = (issued_by sc.1 t, true)
-
-def terminated (h : Hardware D) alloc P env m t :=
-  controls_finished h alloc P env t ∧
-    ∀ s p, (history h (P.map Prod.fst) (initial m) t).pending s p = []
-
-def deadlocked (h : Hardware D) P env m t :=
-  (∃ alloc, trace_semantics h alloc P env m t) ∧
-  ¬ (∃ alloc, trace_semantics h alloc P env m t ∧ terminated h alloc P env m t) ∧
-  ∀ e alloc, ¬ trace_semantics h alloc P env m (t ++ [e])
-
-def opened_access (o : Observations D) s p j r w :=
-  ∃ f args, (o.pending s p)[j]? = some (.operation f args r w) ∧
-    ((o.pending s p).take j).all open_item = true
-
-def race (o : Observations D) :=
-  ∃ s p j u q k r w r' w' a, (s,p,j) ≠ (u,q,k) ∧
-    opened_access o s p j r w ∧ opened_access o u q k r' w' ∧
-    ((a ∈ w ∧ a ∈ r' ++ w') ∨ (a ∈ r ∧ a ∈ w'))
-
-theorem prefixes_append {h : Hardware D} {streams o test t u}
-    (H : at_prefixes h streams o test (t ++ u)) : at_prefixes h streams o test t := by
-  rintro pre e post rfl
-  apply H pre e (post ++ u)
+theorem prefixes_append {hw : Hardware domains} {streams start test first rest}
+    (valid : at_prefixes hw streams start test (first ++ rest)) :
+    at_prefixes hw streams start test first := by
+  rintro before event afterEvent rfl
+  apply valid before event (afterEvent ++ rest)
   simp
 
-theorem trace_prefix_closed {h : Hardware D} {a P env m t u}
-    (H : trace_semantics h a P env m (t ++ u)) : trace_semantics h a P env m t := by
-  obtain ⟨⟨C,owners⟩,⟨Q,F⟩,M⟩ := H
-  refine ⟨⟨?_,fun e he => owners e (List.mem_append_left _ he)⟩,
-    ⟨prefixes_append Q,prefixes_append F⟩,prefixes_append M⟩
-  intro sc hs
-  obtain ⟨rest,eq⟩ := C sc hs
-  exact ⟨issued_by sc.1 u ++ rest, by rw [eq, issued_append, List.append_assoc]⟩
+theorem trace_prefix_closed {hw : Hardware domains} {alloc program env memory first rest}
+    (legal : trace_semantics hw alloc program env memory (first ++ rest)) :
+    trace_semantics hw alloc program env memory first := by
+  obtain ⟨⟨plans, owners⟩, ⟨queues, flags⟩, accesses, results⟩ := legal
+  refine ⟨⟨?_, fun event member => owners event (List.mem_append_left _ member)⟩,
+    ⟨prefixes_append queues, prefixes_append flags⟩, prefixes_append accesses, prefixes_append results⟩
+  intro entry member
+  obtain ⟨remaining, eq⟩ := plans entry member
+  exact ⟨issued_by entry.1 rest ++ remaining, by rw [eq, issued_append, List.append_assoc]⟩
 
-theorem local_notification_origin (h : Hardware D) (streams : List Nat) (s p q f : Nat)
-    (o : Observations D) (t : List (Event D))
-    (B : o.token ⟨false,s,p,.data q,f⟩ = false)
-    (T : (history h streams o t).token ⟨false,s,p,.data q,f⟩ = true) :
-    ∃ j delta, Event.done s p j (.setItem false (.data q) f) delta ∈ t := by
-  induction t generalizing o with
-  | nil => simp [history,B] at T
-  | cons e rest ih =>
-    cases E : (after h streams o e).token ⟨false,s,p,.data q,f⟩ with
+theorem local_notification_origin (hw : Hardware domains) (streams : List Nat)
+    (stream source target flag : Nat) (state : Observations domains) (trace : List (Event domains))
+    (absent : state.token ⟨false, stream, source, .data target, flag⟩ = false)
+    (present : (history hw streams state trace).token ⟨false, stream, source, .data target, flag⟩ = true) :
+    ∃ pos delta, Event.done stream source pos (.setItem false (.data target) flag) delta ∈ trace := by
+  induction trace generalizing state with
+  | nil => simp [history, absent] at present
+  | cons event rest ih =>
+    cases updated : (after hw streams state event).token ⟨false, stream, source, .data target, flag⟩ with
     | false =>
-      obtain ⟨j,d,m⟩ := ih _ E T
-      exact ⟨j,d,.tail _ m⟩
+      obtain ⟨pos, delta, member⟩ := ih _ updated present
+      exact ⟨pos, delta, .tail _ member⟩
     | true =>
-      cases e with
-      | issued u a => cases a <;> simp [after,bits,B] at E
-      | done u r j it delta =>
-        cases it with
-        | setItem cross dst flag =>
-          cases cross <;> simp [after,bits,B,addressed] at E
-          obtain ⟨rfl,rfl,rfl,rfl⟩ := E
-          exact ⟨j,delta,.head _⟩
-        | _ => simp [after,bits,B] at E
+      cases event with
+      | issued _ action => cases action <;> simp [after, bits, absent] at updated
+      | done _ _ pos item delta =>
+        cases item with
+        | setItem cross _ _ =>
+          cases cross <;> simp [after, bits, absent, addressed] at updated
+          obtain ⟨rfl, rfl, rfl, rfl⟩ := updated
+          exact ⟨pos, delta, .head _⟩
+        | _ => simp [after, bits, absent] at updated
 
-theorem local_wait_requires_new_set (h : Hardware D) active o s p q f j k dw dw' pre middle post
-    (F : at_prefixes h active o (flag_law h active)
-      (pre ++ Event.done s q j (.waitItem false p f) dw :: middle ++
-        Event.done s q k (.waitItem false p f) dw' :: post)) :
-    ∃ n delta, Event.done s p n (.setItem false (.data q) f) delta ∈ middle := by
-  specialize F (pre ++ Event.done s q j (.waitItem false p f) dw :: middle)
-    (.done s q k (.waitItem false p f) dw') post rfl
-  rw [history_append] at F
-  apply local_notification_origin h active s p q f
-    (after h active (history h active o pre) (.done s q j (.waitItem false p f) dw)) middle _ F
-  simp [after,bits]
+-- 同一令牌连续两次被消耗，两次 wait 之间必有对应的 set 完成。
+theorem local_wait_requires_new_set (hw : Hardware domains) active state stream source target flag
+    firstPos secondPos firstWrites secondWrites before middle rest
+    (valid : at_prefixes hw active state (flag_law hw active)
+      (before ++ Event.done stream target firstPos (.waitItem false source flag) firstWrites :: middle ++
+        Event.done stream target secondPos (.waitItem false source flag) secondWrites :: rest)) :
+    ∃ pos delta, Event.done stream source pos (.setItem false (.data target) flag) delta ∈ middle := by
+  let wait := Event.done stream target firstPos (.waitItem false source flag) firstWrites
+  specialize valid (before ++ wait :: middle)
+    (.done stream target secondPos (.waitItem false source flag) secondWrites) rest rfl
+  rw [history_append] at valid
+  apply local_notification_origin hw active stream source target flag
+    (after hw active (history hw active state before) wait) middle _ valid
+  simp [wait, after, bits]
 
 end CoreTrace

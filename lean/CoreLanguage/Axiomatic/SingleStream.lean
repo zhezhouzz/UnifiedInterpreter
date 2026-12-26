@@ -3,18 +3,22 @@ import CoreLanguage.Axiomatic.Completion
 namespace CoreTrace.SingleStream
 open Completion
 
-variable {D : Domains} (h : Hardware D) (s : Nat)
+variable {D : Domains}
 
 -- 只提前发射不修改令牌和内存的动作。实际轨迹仍允许任意发射与完成交错。
-def simple : Action D → Bool
-  | .submit p _ | .fence (.pipe p) => (h.data_pipes s).contains p
+def simple (hw : Hardware D) (stream : Nat) : Action D → Bool
+  | .submit pipe _ | .fence (.pipe pipe) => (hw.data_pipes stream).contains pipe
   | .fence .all | .control => true
   | _ => false
 
-def fill (o : Observations D) (xs : List (Action D)) : Observations D :=
-  { o with pending := fun u p => o.pending u p ++ xs.flatMap (fun a => arrival h s a u p) }
+def fill (hw : Hardware D) (sender : Nat) (state : Observations D) (actions : List (Action D)) :
+    Observations D :=
+  { state with pending := fun stream pipe =>
+      let appended := actions.flatMap (fun action => arrival hw sender action stream pipe)
+      state.pending stream pipe ++ appended }
 
-variable {h s} {xs : List (Action D)} {o : Observations D}
+section Queue
+variable {h : Hardware D} {s : Nat} {xs : List (Action D)} {o : Observations D}
 
 @[simp] theorem fill_nil : fill h s o [] = o := by simp [fill]
 
@@ -89,7 +93,7 @@ theorem emit_rest (ok : xs.all (simple h s) = true) :
     obtain ⟨t,ck,owners,iss,fin⟩ := ih (o := after h [s] o (.issued s a)) ok.2
     have legal : allowed h [s] o (.issued s a) := by
       have quiet := ok.1
-      cases a <;> simp [simple] at quiet <;> exact ⟨True.intro,rfl,True.intro⟩
+      cases a <;> simp [simple] at quiet <;> exact ⟨True.intro,rfl,True.intro,True.intro⟩
     refine ⟨.issued s a :: t,⟨legal,ck⟩,List.forall_mem_cons.mpr ⟨rfl,owners⟩,?_,?_⟩
     · simp [issued_by] at iss ⊢
       exact iss
@@ -119,67 +123,77 @@ theorem invariant {t : List (Event D)} (ck : checked h [s] o t)
       rw [fill_done ck.1.1]
       exact g.done (extend_done ck.1)
 
-variable {cmd : Command D} {alloc : Allocator D} {env : Nat → Environment D}
-  {m : Memory D} {t : List (Event D)}
+end Queue
 
-structure Verified (h : Hardware D) (alloc : Allocator D) (P : Program D)
-    (env : Nat → Environment D) (m : Memory D) (t : List (Event D))
+variable {hw : Hardware D} {stream : Nat} {actions : List (Action D)}
+  {post : Observations D → Bool} {cmd : Command D} {alloc : Allocator D}
+  {env : Nat → Environment D} {memory : Memory D} {trace : List (Event D)}
+
+-- 前两项对任意合法前缀成立。后两项分别检查终止结果和能否继续执行到终止。
+structure Verified (hw : Hardware D) (alloc : Allocator D) (program : Program D)
+    (env : Nat → Environment D) (memory : Memory D) (trace : List (Event D))
     (post : Observations D → Bool) : Prop where
-  initialized : initialized_reads (history h (P.map Prod.fst) (initial m) t)
-  exclusive : ¬ race (history h (P.map Prod.fst) (initial m) t)
-  result : terminated h alloc P env m t →
-    post (history h (P.map Prod.fst) (initial m) t) = true
-  extend : ∃ u, trace_semantics h alloc P env m (t ++ u) ∧ terminated h alloc P env m (t ++ u)
+  initialized : initialized_reads (history hw (program.map Prod.fst) (initial memory) trace)
+  exclusive : ¬ race (history hw (program.map Prod.fst) (initial memory) trace)
+  result : terminated hw alloc program env memory trace →
+    post (history hw (program.map Prod.fst) (initial memory) trace) = true
+  extend : ∃ rest, trace_semantics hw alloc program env memory (trace ++ rest) ∧
+    terminated hw alloc program env memory (trace ++ rest)
 
-theorem verify (engine : Calculator h) (n : Nat)
-    (plan : control_plan h alloc s cmd (env s) = (xs,true))
-    (ok : xs.all (simple h s) = true)
-    (cert : check engine [s] post n (fill h s (initial m) xs) = true)
-    (legal : trace_semantics h alloc [(s,cmd)] env m t) :
-    Verified h alloc [(s,cmd)] env m t post := by
-  have ck : checked h [s] (initial m) t := checked_iff_laws.mpr legal.2
-  have own : ∀ e ∈ t, owner e = s := fun e me =>
-    List.mem_singleton.mp (legal.1.2 e me)
-  have cap : is_prefix (issued_by s t) xs := by
-    have hpre : is_prefix (issued_by s t) (control_plan h alloc s cmd (env s)).1 :=
-      legal.1.1 (s,cmd) (.head _)
-    rwa [plan] at hpre
-  obtain ⟨rest,rfl⟩ := cap
-  have g := invariant (c := engine) ck own ok ⟨full_covered m ok,n,cert⟩
-  have safeNow := safety g
-  refine ⟨safeNow.1,safeNow.2,?_,?_⟩
+theorem verify (engine : Calculator hw) (depth : Nat)
+    (plan : control_plan hw alloc stream cmd (env stream) = (actions, true))
+    (simpleActions : actions.all (simple hw stream) = true)
+    (cert : check engine [stream] post depth (fill hw stream (initial memory) actions) = true)
+    (legal : trace_semantics hw alloc [(stream, cmd)] env memory trace) :
+    Verified hw alloc [(stream, cmd)] env memory trace post := by
+  have valid : checked hw [stream] (initial memory) trace := checked_iff_laws.mpr legal.2
+  have owners : ∀ event ∈ trace, owner event = stream := fun event member =>
+    List.mem_singleton.mp (legal.1.2 event member)
+  -- 找出尚未发射的动作，并把初始证书传递到当前轨迹的末尾。
+  have issuedPrefix : is_prefix (issued_by stream trace) actions := by
+    have bound : is_prefix (issued_by stream trace) (control_plan hw alloc stream cmd (env stream)).1 :=
+      legal.1.1 (stream, cmd) (.head _)
+    rwa [plan] at bound
+  obtain ⟨rest, rfl⟩ := issuedPrefix
+  have preserved := invariant (c := engine) valid owners simpleActions
+    ⟨full_covered memory simpleActions, depth, cert⟩
+  have safeNow := safety preserved
+  refine ⟨safeNow.1, safeNow.2, ?_, ?_⟩
   · intro term
-    have fin : control_plan h alloc s cmd (env s) = (issued_by s t,true) :=
+    have finished : control_plan hw alloc stream cmd (env stream) = (issued_by stream trace, true) :=
       term.1 _ (.head _)
-    have eq : rest = [] := by simpa using (Prod.mk.inj (plan.symm.trans fin)).1
-    rw [eq,fill_nil] at g
-    exact g.result term.2
-  · rw [List.all_append,Bool.and_eq_true] at ok
-    have quiet := ok.2
-    have suffix := fragment_append (emit_rest (o := history h [s] (initial m) t) quiet)
-      (fun a eq => eq.symm ▸ g.finish)
+    have empty : rest = [] := by simpa using (Prod.mk.inj (plan.symm.trans finished)).1
+    rw [empty, fill_nil] at preserved
+    exact preserved.result term.2
+  · rw [List.all_append, Bool.and_eq_true] at simpleActions
+    have suffix := fragment_append
+      (emit_rest (o := history hw [stream] (initial memory) trace) simpleActions.2)
+      (fun state eq => eq.symm ▸ preserved.finish)
     rw [List.append_nil] at suffix
-    obtain ⟨u,cku,ownu,issu,emp,_⟩ := suffix
-    have issued : control_plan h alloc s cmd (env s) = (issued_by s (t ++ u),true) := by
-      rw [issued_append,issu,plan]
-    refine ⟨u,⟨⟨?_,?_⟩,checked_laws (checked_append ck cku)⟩,?_,?_⟩
-    · intro sc mem
+    obtain ⟨extra, validExtra, ownersExtra, issuedExtra, drained, _⟩ := suffix
+    have issued : control_plan hw alloc stream cmd (env stream) =
+        (issued_by stream (trace ++ extra), true) := by
+      rw [issued_append, issuedExtra, plan]
+    refine ⟨extra, ⟨⟨?_, ?_⟩, checked_laws (checked_append valid validExtra)⟩, ?_, ?_⟩
+    · intro entry mem
       obtain rfl := List.mem_singleton.mp mem
-      exact ⟨[],by simp [issued]⟩
-    · intro e me
-      exact List.mem_singleton.mpr ((List.mem_append.mp me).elim (own e) (ownu e))
-    · intro sc mem
+      exact ⟨[], by simp [issued]⟩
+    · intro event member
+      exact List.mem_singleton.mpr ((List.mem_append.mp member).elim (owners event) (ownersExtra event))
+    · intro entry mem
       obtain rfl := List.mem_singleton.mp mem
       exact issued
     · rw [history_append]
-      exact emp
+      exact drained
 
-theorem Verified.progress {P : Program D} (v : Verified h alloc P env m t post) :
-    terminated h alloc P env m t ∨ ∃ e, trace_semantics h alloc P env m (t ++ [e]) := by
-  obtain ⟨u,ok,fin⟩ := v.extend
-  cases u with
-  | nil => exact .inl (by simpa using fin)
-  | cons e u =>
-    exact .inr ⟨e,trace_prefix_closed (u := u) (by simpa using ok)⟩
+theorem Verified.progress {program : Program D}
+    (proof : Verified hw alloc program env memory trace post) :
+    terminated hw alloc program env memory trace ∨
+    ∃ event, trace_semantics hw alloc program env memory (trace ++ [event]) := by
+  obtain ⟨extra, legal, finished⟩ := proof.extend
+  cases extra with
+  | nil => exact .inl (by simpa using finished)
+  | cons event rest =>
+    exact .inr ⟨event, trace_prefix_closed (rest := rest) (by simpa using legal)⟩
 
 end CoreTrace.SingleStream

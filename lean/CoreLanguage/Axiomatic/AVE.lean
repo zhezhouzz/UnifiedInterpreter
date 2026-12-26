@@ -1,11 +1,13 @@
-import CoreLanguage.Axiomatic.Serial
+import CoreLanguage.Axiomatic.Syntax
+import CoreLanguage.Axiomatic.Arithmetic
 
 namespace CoreTrace.AVE
 
--- 每个向量值描述任意一个通道。此处的指令均逐通道计算，掩码为 ALL。
+-- 指令名和 SSA 编号列表。向量值的类型由调用方指定，掩码为 ALL。
 abbrev Instruction := String × List Nat
 
 structure Layout where
+  -- 单次读写的元素数量，以及各缓冲区编号对应的形状。
   width : Nat
   shapes : List (Nat × List Nat)
 
@@ -16,52 +18,69 @@ structure State (α : Type) where
   buffers : List (Nat × List α)
   writes : List (Nat × Nat) := []
 
-variable {α : Type} [Neg α] [Mul α] [Add α]
+variable {α : Type}
 
 -- 按行主序计算连续视图的偏移，检查每个维度和末尾向量的范围。
-def offset (width acc : Nat) : List Nat → List Nat → Option Nat
-  | [d], [i] => if i + width ≤ d then some (acc*d + i) else none
-  | d::ds, i::is => if i < d then offset width (acc*d+i) ds is else none
+def offset (width rowOffset : Nat) : List Nat → List Nat → Option Nat
+  | [size], [index] =>
+    if index + width ≤ size then some (rowOffset * size + index) else none
+  | size :: shape, index :: indices =>
+    if index < size then offset width (rowOffset * size + index) shape indices else none
   | _, _ => none
 
-def address (l : Layout) (m : State α) (buf : Nat) (ids : List Nat) : Option Nat := do
-  let shape ← l.shapes.lookup buf
-  let coords ← traverse (fun id => m.indices.lookup id) ids
-  let k ← offset l.width 0 shape coords
-  guard (l.width > 0 && k % l.width == 0)
-  return k / l.width
+-- 输入为索引的 SSA 编号，返回缓冲区中的向量编号。
+def address (layout : Layout) (state : State α) (bufferId : Nat) (indexIds : List Nat) :
+    Option Nat := do
+  let shape ← layout.shapes.lookup bufferId
+  let coordinates ← traverse (fun id => state.indices.lookup id) indexIds
+  let start ← offset layout.width 0 shape coordinates
+  guard (layout.width > 0 && start % layout.width == 0)
+  return start / layout.width
 
-def step (l : Layout) (m : State α) (op : Instruction) : Option (State α) := do
-  let put := fun dst v => { m with regs := (dst,v) :: m.regs }
+/-- 新定义写入列表头部。每次使用读取当前状态中最近一次定义的寄存器值。 -/
+def registerValue (state : State α) (id : Nat) := state.regs.lookup id
+
+def defineRegister (state : State α) (dst : Nat) (value : α) :=
+  { state with regs := (dst, value) :: state.regs }
+
+theorem register_use (state : State α) (dst id : Nat) (value : α) :
+    registerValue (defineRegister state dst value) id =
+      if id = dst then some value else registerValue state id := by
+  by_cases same : id = dst <;> simp [registerValue, defineRegister, List.lookup, same]
+  rw [show (id == dst) = false by simp [same]]
+
+def step (arith : Arithmetic α) (layout : Layout) (state : State α) (op : Instruction) :
+    Option (State α) := do
+  let put := defineRegister state
+  let reg := registerValue state
   match op with
-  | ("arith.constant", [dst,n]) => return { m with indices := (dst,n) :: m.indices }
-  | ("ave.hir.pge", [dst]) => return { m with masks := dst :: m.masks }
-  | ("ave.hir.vload", dst::buf::ids) =>
-    let data ← m.buffers.lookup buf
-    return put dst (← data[← address l m buf ids]?)
-  | ("ave.hir.vneg", [dst,a,p]) =>
-    guard (m.masks.contains p)
-    return put dst (-(← m.regs.lookup a))
-  | ("ave.hir.vmul", [dst,a,b,p]) =>
-    guard (m.masks.contains p)
-    return put dst ((← m.regs.lookup a) * (← m.regs.lookup b))
-  | ("ave.hir.vmula", [dst,a,b,c,p]) =>
-    guard (m.masks.contains p)
-    return put dst ((← m.regs.lookup a) + (← m.regs.lookup b) * (← m.regs.lookup c))
-  | ("ave.hir.masked_store", buf::args) =>
-    let src::p::revIds := args.reverse | none
-    guard (m.masks.contains p)
-    let i ← address l m buf revIds.reverse
-    let data ← m.buffers.lookup buf
-    guard (i < data.length)
-    let updated := data.set i (← m.regs.lookup src)
-    return { m with buffers := (buf,updated) :: m.buffers, writes := (buf,i) :: m.writes }
+  | ("arith.constant", [dst, value]) =>
+    return { state with indices := (dst, value) :: state.indices }
+  | ("ave.hir.pge", [dst]) =>
+    return { state with masks := dst :: state.masks }
+  | ("ave.hir.vload", dst :: bufferId :: indices) =>
+    let data ← state.buffers.lookup bufferId
+    let vector ← address layout state bufferId indices
+    return put dst (← data[vector]?)
+  | ("ave.hir.vneg", [dst, src, mask]) =>
+    guard (state.masks.contains mask)
+    return put dst (arith.neg (← reg src))
+  | ("ave.hir.vmul", [dst, left, right, mask]) =>
+    guard (state.masks.contains mask)
+    return put dst (arith.mul (← reg left) (← reg right))
+  | ("ave.hir.vmula", [dst, acc, left, right, mask]) =>
+    guard (state.masks.contains mask)
+    return put dst (arith.add (← reg acc) (arith.mul (← reg left) (← reg right)))
+  | ("ave.hir.masked_store", bufferId :: args) =>
+    let src :: mask :: reversedIndices := args.reverse | none
+    guard (state.masks.contains mask)
+    let vector ← address layout state bufferId reversedIndices.reverse
+    let data ← state.buffers.lookup bufferId
+    guard (vector < data.length)
+    let updated := data.set vector (← reg src)
+    return { state with
+      buffers := (bufferId, updated) :: state.buffers
+      writes := (bufferId, vector) :: state.writes }
   | _ => none
-
-def call (l : Layout) (ops : List Instruction) (a b : State α) :=
-  Serial.call (step l) ops a b
-
-theorem call_iff (l : Layout) (ops : List Instruction) (a b : State α) :
-    call l ops a b ↔ ops.foldlM (step l) a = some b := Serial.call_iff _ _ _ _
 
 end CoreTrace.AVE

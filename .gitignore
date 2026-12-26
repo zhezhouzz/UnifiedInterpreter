@@ -1,4 +1,5 @@
 _build/
+/.lake/
 .attention-build/
 *.install
 .venv-tools/

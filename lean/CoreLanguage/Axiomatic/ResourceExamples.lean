@@ -3,39 +3,50 @@ import CoreLanguage.Axiomatic.SerializedTrace
 namespace CoreTrace.ResourceExamples
 
 -- 复用 Rocq ResourceExamples 的双管道、复制和同步用例。
-abbrev D : Domains := ⟨Unit,Nat⟩
-def hw : Hardware D where
-  available_stream s := s = 0
+abbrev exampleDomains : Domains where
+  float_type := Unit
+  view_type := Nat
+
+abbrev D := exampleDomains
+
+def hw : Hardware exampleDomains where
+  available_stream stream := stream = 0
   data_pipes _ := [0,1]
-  local_edge _ p q := (p,q) ∈ [(1,0),(0,1)]
+  local_edge _ source target := (source, target) ∈ [(1,0),(0,1)]
   block_edge _ _ _ _ := false
-  has_space _ sp := sp = 0
-  barrier_allowed _ b := match b with | .pipe p => p ∈ [0,1] | .all => True
+  has_space _ space := space = 0
+  barrier_allowed _ scope := match scope with
+    | .pipe pipe => pipe ∈ [0,1]
+    | .all => True
   accessible _ _ := True
   scalar_signature _ := some ([.int],.bool)
   issue_signature _ _ _ := some [.view,.view]
   scalar_eval _ _ args := match args with
     | [.int n] => some (.bool (n == 0))
     | _ => none
-  allocation _ sp dims ls v := sp = 0 ∧ dims = [1024] ∧ ls = [v]
-  footprint _ _ _ vs := match vs with
-    | [.view a,.view b] => some ([a],[b])
+  allocation _ space dims addresses view := space = 0 ∧ dims = [1024] ∧ addresses = [view]
+  footprint _ _ _ args := match args with
+    | [.view source, .view target] => some ([source], [target])
     | _ => none
-  evaluate _ _ _ vs input output := ∃ a b c,
-    vs = [.view a,.view b] ∧ input = [(a,c)] ∧ output = [(b,c)]
+  evaluate _ _ _ args input output := ∃ source target cell,
+    args = [.view source, .view target] ∧ input = [(source, cell)] ∧ output = [(target, cell)]
 
 def alloc : Allocator D := fun _ k => some ([k],k)
 def env : Nat → Environment D := fun _ _ => none
 def empty : Memory D := fun _ => none
 
-def signal_program (k : Nat) : Program D :=
-  [(0,.sync .localWait 0 (.data 1) (.literal (.event k))
-    (.sync .localSet 0 (.data 1) (.literal (.event 0)) (.ret [])))]
+def signal_program (eventId : Nat) : Program D :=
+  [(0, Command.sequence [
+    Command.sync .localWait 0 (.data 1) (.literal (.event eventId)),
+    Command.sync .localSet 0 (.data 1) (.literal (.event 0))
+  ] (.ret []))]
 
-def wait (k : Nat) : Item D := .waitItem false 0 k
+def wait (eventId : Nat) : Item D := .waitItem false 0 eventId
 def set0 : Item D := .setItem false (.data 1) 0
-def sent (k : Nat) : List (Event D) :=
-  [.issued 0 (.submit 1 (wait k)),.issued 0 (.submit 0 set0),.done 0 0 0 set0 []]
+def sent (eventId : Nat) : List (Event D) :=
+  [.issued 0 (.submit 1 (wait eventId)),
+   .issued 0 (.submit 0 set0),
+   .done 0 0 0 set0 []]
 def run := sent 0 ++ [.done 0 1 0 (wait 0) []]
 
 theorem wait_before_set :
@@ -98,9 +109,14 @@ theorem wrong_event_stuck : deadlocked hw (signal_program 1) env empty (sent 1) 
         | succ k => simp at m
       · simp at m
 
-def copy (a b : Nat) : Item D := .operation 0 [.view a,.view b] [a] [b]
-def copies : Program D := [(0,.issue 0 0 [.literal (.view 0),.literal (.view 1)]
-  (.issue 0 0 [.literal (.view 1),.literal (.view 2)] (.ret [])))]
+def copy (source target : Nat) : Item D :=
+  .operation 0 [.view source, .view target] [source] [target]
+
+def copies : Program D :=
+  [(0, Command.sequence [
+    Command.issue 0 0 [.literal (.view 0), .literal (.view 1)],
+    Command.issue 0 0 [.literal (.view 1), .literal (.view 2)]
+  ] (.ret []))]
 def word (n : Nat) : Cell D := .stored (.int n)
 def mem : Memory D := fun a => some (word a)
 def copies_issued : List (Event D) :=
@@ -124,7 +140,7 @@ theorem copy_completion_order :
     | (intro sc m; obtain rfl := List.mem_singleton.mp m; exact ⟨[],rfl⟩)
     | solve | simp [first_then_second,second_then_first,copies_issued,owner,copies]
     | simp [first_then_second,second_then_first,copies_issued,checked,allowed,queue_law,flag_law,
-        flag_ok,memory_law,copy,hw,after,arrival,initial,mem,commit,update,traverse,sample,
+        flag_ok,memory_law,access_law,data_law,snapshot,copy,hw,after,arrival,initial,mem,commit,update,traverse,sample,
         position_ok,open_item,remove_at]
 
 theorem barrier_blocks_later_copy :
@@ -151,7 +167,7 @@ example : control_plan hw alloc 0
 
 example : let e := @Event.issued D 0 (.reserve 0 [1024] [0] 0)
     memory_law hw (initial empty) e ∧ ¬ memory_law hw (after hw [0] (initial empty) e) e := by
-  simp [memory_law,hw,initial,after,empty,commit,update]
+  simp [memory_law,access_law,data_law,hw,initial,after,empty,commit,update]
 
 section Broadcast
 variable {B : Domains} (h : Hardware B) (m : Memory B) (p f : Nat)
@@ -165,7 +181,7 @@ theorem broadcast_round (targets : ∀ t, h.block_edge 0 p t .scalarEnd = (t == 
     checked h [0,1,2] (initial m) (send p f ++ [consume p f 1,consume p f 2]) ∧
     ¬ flag_law h [0,1,2] (history h [0,1,2] (initial m) (send p f ++ [consume p f 1]))
       (.done 0 p 0 (broadcast f) []) := by
-  simp [checked,allowed,queue_law,position_ok,flag_law,memory_law,flag_ok,history,after,bits,
+  simp [checked,allowed,queue_law,position_ok,flag_law,memory_law,access_law,data_law,flag_ok,history,after,bits,
     send,consume,broadcast,initial,arrival,addressed,targets]
 
 end Broadcast

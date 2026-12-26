@@ -2,111 +2,131 @@ import CoreLanguage.Axiomatic.Syntax
 
 namespace CoreTrace
 
-inductive Item (D : Domains) where
-  | operation (f : Nat) (args : List (Value D)) (reads writes : List Nat)
-  | setItem (cross : Bool) (q : Endpoint) (event : Nat)
+inductive Item (domains : Domains) where
+  | operation (opcode : Nat) (args : List (Value domains)) (reads writes : List Nat)
+  | setItem (cross : Bool) (target : Endpoint) (event : Nat)
   | waitItem (cross : Bool) (source event : Nat)
   | barItem
 
-inductive Action (D : Domains) where
+inductive Action (domains : Domains) where
   | control
-  | reserve (space : Nat) (dims : List Int) (addresses : List Nat) (view : D.view_type)
-  | submit (p : Nat) (i : Item D)
-  | fence (b : Barrier)
+  | reserve (space : Nat) (dims : List Int) (addresses : List Nat) (view : domains.view_type)
+  | submit (pipe : Nat) (item : Item domains)
+  | fence (scope : Barrier)
   | scalarWait (source event : Nat)
 
-inductive Event (D : Domains) where
-  | issued (stream : Nat) (a : Action D)
-  | done (stream pipe position : Nat) (i : Item D) (writes : Patch D)
+inductive Event (domains : Domains) where
+  | issued (stream : Nat) (action : Action domains)
+  | done (stream pipe position : Nat) (item : Item domains) (writes : Patch domains)
 
-abbrev Plan (D : Domains) := List (Action D) × Bool
-abbrev Environment (D : Domains) := Nat → Option (Value D)
-abbrev Allocator (D : Domains) := Nat → Nat → Option (List Nat × D.view_type)
+-- 布尔值记录控制序列能否正常结束。分配器按执行流和分配序号返回地址与视图。
+abbrev Plan (domains : Domains) := List (Action domains) × Bool
+abbrev Allocator (domains : Domains) :=
+  (stream allocationIndex : Nat) → Option (List Nat × domains.view_type)
 
-variable {D : Domains}
+variable {domains : Domains}
 
-def stop : Plan D := ([], false)
-def finish : Plan D := ([], true)
-def emit (a : Action D) (tail : Plan D) : Plan D := (a :: tail.1, tail.2)
+def stop : Plan domains := ([], false)
+def finish : Plan domains := ([], true)
+def emit (action : Action domains) (tail : Plan domains) : Plan domains :=
+  let (actions, finished) := tail
+  (action :: actions, finished)
 
 def iterations (lo hi stride : Int) : List Int :=
   let distance := if 0 < stride then hi - lo else lo - hi
   let width := (stride.natAbs : Int)
   (List.range ((distance + width - 1) / width).toNat).map fun i : Nat => lo + i * stride
 
--- 分支与循环的延续只传递分配序号，局部变量保留在各自的作用域内。
-def stream_plan (h : Hardware D) (alloc : Allocator D) (s : Nat) (c : Command D)
-    (env : Environment D) (at_end : Nat → Plan D) (fresh : Nat) : Plan D :=
-  let args := traverse (lookup env)
-  match c with
-  | .end => at_end fresh
-  | .ret vs => if (args vs).isSome then finish else stop
-  | .scalar x g vs n =>
-    match (args vs).bind (h.scalar_eval s g) with
-    | some v => emit .control (stream_plan h alloc s n (update env x (some v)) at_end fresh)
+-- 分支和循环结束时，onEnd 只接收下一次分配的序号。局部变量保留在各自的作用域内。
+def stream_plan (hw : Hardware domains) (alloc : Allocator domains) (stream : Nat)
+    (cmd : Command domains) (env : Environment domains) (onEnd : Nat → Plan domains)
+    (fresh : Nat) : Plan domains :=
+  let values := traverse (lookup env)
+  match cmd with
+  | .end => onEnd fresh
+  | .ret results => if (values results).isSome then finish else stop
+  | .scalar dest opcode args next =>
+    match (values args).bind (hw.scalar_eval stream opcode) with
+    | some result =>
+      let nextEnv := update env dest (some result)
+      emit .control (stream_plan hw alloc stream next nextEnv onEnd fresh)
     | none => stop
-  | .alloc x space vs n =>
-    match traverse (fun v => (lookup env v).bind integer) vs, alloc s fresh with
-    | some dims, some (ls,view) => emit (.reserve space dims ls view)
-      (stream_plan h alloc s n (update env x (some (.view view))) at_end (fresh+1))
+  | .alloc dest space dims next =>
+    let sizes := traverse (fun dim => (lookup env dim).bind integer) dims
+    match sizes, alloc stream fresh with
+    | some shape, some (addresses, view) =>
+      let nextEnv := update env dest (some (.view view))
+      emit (.reserve space shape addresses view)
+        (stream_plan hw alloc stream next nextEnv onEnd (fresh + 1))
     | _, _ => stop
-  | .issue p f vs n =>
-    match args vs with
-    | some av =>
-      match h.footprint s p f av with
-      | some (r,w) => emit (.submit p (.operation f av r w)) (stream_plan h alloc s n env at_end fresh)
+  | .issue pipe opcode args next =>
+    match values args with
+    | some inputs =>
+      match hw.footprint stream pipe opcode inputs with
+      | some (reads, writes) =>
+        let item := Item.operation opcode inputs reads writes
+        emit (.submit pipe item) (stream_plan hw alloc stream next env onEnd fresh)
       | none => stop
     | none => stop
-  | .sync mode p q e n =>
-    let tail := stream_plan h alloc s n env at_end fresh
-    match lookup env e with
-    | some (.event k) =>
-      match mode, q with
-      | .localSet, .data r => emit (.submit p (.setItem false (.data r) k)) tail
-      | .blockSet, _ => emit (.submit p (.setItem true q k)) tail
-      | .localWait, .data r => emit (.submit r (.waitItem false p k)) tail
-      | .blockWait, .data r => emit (.submit r (.waitItem true p k)) tail
-      | .blockWait, .scalarEnd => emit (.scalarWait p k) tail
+  | .sync mode source target event next =>
+    let tail := stream_plan hw alloc stream next env onEnd fresh
+    match lookup env event with
+    | some (.event flag) =>
+      -- set 进入源管道，wait 进入目标管道。标量等待在发射时处理。
+      match mode, target with
+      | .localSet, .data dest => emit (.submit source (.setItem false (.data dest) flag)) tail
+      | .blockSet, _ => emit (.submit source (.setItem true target flag)) tail
+      | .localWait, .data dest => emit (.submit dest (.waitItem false source flag)) tail
+      | .blockWait, .data dest => emit (.submit dest (.waitItem true source flag)) tail
+      | .blockWait, .scalarEnd => emit (.scalarWait source flag) tail
       | _, _ => stop
     | _ => stop
-  | .barrier b n => emit (.fence b) (stream_plan h alloc s n env at_end fresh)
-  | .branch test yes no n =>
+  | .barrier scope next =>
+    emit (.fence scope) (stream_plan hw alloc stream next env onEnd fresh)
+  | .branch test yes no next =>
     match lookup env test with
-    | some (.bool b) =>
-      let next := stream_plan h alloc s n env at_end
-      emit .control (if b then stream_plan h alloc s yes env next fresh
-        else stream_plan h alloc s no env next fresh)
+    | some (.bool condition) =>
+      let resume := stream_plan hw alloc stream next env onEnd
+      emit .control (if condition then stream_plan hw alloc stream yes env resume fresh
+                     else stream_plan hw alloc stream no env resume fresh)
     | _ => stop
-  | .forLoop x lo hi stride body n =>
-    match args [lo,hi,stride] with
-    | some [.int a,.int b,.int k] =>
-      if k == 0 then stop else
-        (iterations a b k).foldr (fun i rest index => emit .control
-          (stream_plan h alloc s body (update env x (some (.int i))) rest index))
-          (fun index => emit .control (stream_plan h alloc s n env at_end index)) fresh
+  | .forLoop index lo hi stride body next =>
+    match values [lo, hi, stride] with
+    | some [.int start, .int limit, .int step] =>
+      if step == 0 then stop else
+        let runBody := fun value rest ordinal =>
+          let bodyEnv := update env index (some (.int value))
+          emit .control (stream_plan hw alloc stream body bodyEnv rest ordinal)
+        let exitLoop := fun ordinal =>
+          emit .control (stream_plan hw alloc stream next env onEnd ordinal)
+        (iterations start limit step).foldr runBody exitLoop fresh
     | _ => stop
-termination_by structural c
+termination_by structural cmd
 
-def control_plan (h : Hardware D) (alloc : Allocator D) (s : Nat)
-    (c : Command D) (env : Environment D) :=
-  stream_plan h alloc s c env (fun _ => finish) 0
+def control_plan (hw : Hardware domains) (alloc : Allocator domains) (stream : Nat)
+    (cmd : Command domains) (env : Environment domains) :=
+  stream_plan hw alloc stream cmd env (fun _ => finish) 0
 
-def owner : Event D → Nat
-  | .issued s _ | .done s .. => s
+def owner : Event domains → Nat
+  | .issued stream _ | .done stream .. => stream
 
-def issued_by (s : Nat) (t : List (Event D)) :=
-  t.flatMap fun e => match e with
-    | .issued u a => if s == u then [a] else []
+def issued_by (stream : Nat) (trace : List (Event domains)) :=
+  trace.flatMap fun event => match event with
+    | .issued sender action => if stream == sender then [action] else []
     | _ => []
 
-theorem issued_append (s : Nat) (t u : List (Event D)) :
-    issued_by s (t ++ u) = issued_by s t ++ issued_by s u := List.flatMap_append
+theorem issued_append (stream : Nat) (first rest : List (Event domains)) :
+    issued_by stream (first ++ rest) = issued_by stream first ++ issued_by stream rest :=
+  List.flatMap_append
 
 def is_prefix {α : Type} (xs ys : List α) := ∃ rest, ys = xs ++ rest
 
-def candidate (h : Hardware D) (alloc : Allocator D) (P : Program D)
-    (env : Nat → Environment D) (t : List (Event D)) :=
-  (∀ sc ∈ P, is_prefix (issued_by sc.1 t) (control_plan h alloc sc.1 sc.2 (env sc.1)).1) ∧
-  ∀ e ∈ t, owner e ∈ P.map Prod.fst
+def candidate (hw : Hardware domains) (alloc : Allocator domains) (program : Program domains)
+    (env : Nat → Environment domains) (trace : List (Event domains)) :=
+  (∀ entry ∈ program,
+    let (stream, command) := entry
+    let actions := (control_plan hw alloc stream command (env stream)).1
+    is_prefix (issued_by stream trace) actions) ∧
+  ∀ event ∈ trace, owner event ∈ program.map Prod.fst
 
 end CoreTrace
