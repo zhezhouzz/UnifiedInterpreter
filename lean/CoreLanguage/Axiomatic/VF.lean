@@ -77,6 +77,21 @@ def Function.evalStore (f : Function D V) (dst : Nat) (reads : Reads V) : Option
   let evaluate ← (← f.stores).lookup dst
   evaluate (fun src => if src ∈ deps then reads src else none)
 
+theorem Function.evalStore_congr (f : Function D V) {dst : Nat} {r r' : Reads V}
+    (same : ∀ j, f.code.depends j dst → r j = r' j) :
+    f.evalStore dst r = f.evalStore dst r' := by
+  unfold evalStore
+  cases eq : f.code.stores.lookup dst with
+  | none => rfl
+  | some p =>
+    have restricted : (fun j => if j ∈ p.2 then r j else none) =
+        (fun j => if j ∈ p.2 then r' j else none) := by
+      funext j
+      split
+      · exact same j ⟨p.1,p.2,eq,by assumption⟩
+      · rfl
+    simp only [Option.bind_eq_bind,Option.bind_some,restricted]
+
 structure Machine (D : Domains) (V : Type) where
   pipe : Nat → Nat
   resolve (stream opcode : Nat) (args : List (Value D)) (reads writes : List Nat) :

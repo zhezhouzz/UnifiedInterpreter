@@ -111,6 +111,19 @@ theorem no_invented_access : ¬ valid fenced ready (.internal c (.load 0 (0,1)) 
 
 theorem direct : fn.code.depends 0 1 := ⟨(0,1),[0],rfl,.head _⟩
 
+-- 第二个操作数为零也保留两个来源，其中一个与写入地址相同。
+def product : List AVE.Instruction :=
+  [("arith.constant",[0,0]),("arith.constant",[1,1]),("ave.hir.pge",[2]),
+   ("ave.hir.vload",[3,0,0]),("ave.hir.vload",[4,0,1]),("ave.hir.vmul",[5,3,4,2]),
+   ("ave.hir.masked_store",[0,0,2,5])]
+
+theorem multiply_zero (x : Nat) :
+    AVE.dependencies layout product =
+      some ⟨[(0,0,0),(1,0,1)],[(2,(0,0),[0,1])],[],[],[]⟩ ∧
+    (function product (by decide +kernel)).evalStore 2
+      (fun j => if j = 0 then some x else if j = 1 then some 0 else none) =
+      some 0 := ⟨rfl,rfl⟩
+
 theorem missing_operand : ¬ valid fenced ready store :=
   fun legal => legal.2.2.2.1 fn rfl _ direct
 
@@ -264,6 +277,49 @@ theorem full_trace :
     match s,p with
     | 0,0 | 0,1 | 0,_+2 | _+1,_ => rfl
 
+-- 交换 Load 与 Store，保持其余事件与载荷。D1 排除逆序，E1 在写入时缺值也拒绝。
+def swapped (w : Nat) := issued ++
+  [.internal c (.store 1 (0,1)) (some w),dma,load,fence,reload w,retire]
+
+theorem swap_value (w : Nat) : ¬ VF.A_compute fenced hw [0] (VF.start memory) (swapped w) := by
+  intro eq
+  have bad : (none : Option Nat) = some w := eq.2.2.1
+  contradiction
+
+-- 已经读取正确的值也不能写入其他数值。D1 不判断数值。
+theorem wrong_value :
+    let after := next fenced hw [0] ready load
+    let wrong : Ev := .internal c (.store 1 (0,1)) (some 8)
+    dep fenced after wrong ∧ ¬ compute fenced hw after wrong := by
+  intro after wrong
+  refine ⟨?_,fun h => (by decide : (some 9 : Option Nat) ≠ some 8) h⟩
+  intro f h
+  change some fn = some f at h
+  cases h
+  exact depOK (r := (after.frames c.id)) (.inl rfl) 1 (0,1) rfl
+
+theorem swap_order :
+    let s := VF.start (V := Nat) memory
+    VF.A_control fenced hw [0] ResourceExamples.alloc program ResourceExamples.env s (swapped 9) ∧
+    VF.A_sync fenced hw [0] s (swapped 9) ∧ VF.A_memory fenced hw [0] s (swapped 9) ∧
+    ¬ VF.A_compute fenced hw [0] s (swapped 9) ∧ ¬ VF.A_dep fenced hw [0] s (swapped 9) ∧
+    VF.terminated fenced hw ResourceExamples.alloc program ResourceExamples.env memory (swapped 9) := by
+  let s := VF.start (V := Nat) memory
+  have rest : Steps fenced hw [0] (next fenced hw [0] ready store) ([dma,load] ++ tailEvents) := by
+    refine ⟨copy_step rfl rfl rfl rfl rfl,
+      inside fn rfl rfl uniq (by decide +kernel) ?_ (ordered_load _) ⟨rfl,rfl⟩
+        (by intro _ _ h; contradiction) trivial,
+      tail_steps rfl rfl rfl ?_⟩
+    · rintro (h|h) <;> contradiction
+    · intro j; change (j = 0 ∨ j = 1 ∨ False) ↔ _; simp
+  obtain ⟨con,sy,acc,_,_⟩ := (steps_iff ..).mp rest
+  have pre : Steps fenced hw [0] s issued := ⟨issued_step,issued_step,trivial⟩
+  obtain ⟨p,q,r,_,_⟩ := (steps_iff ..).mp pre
+  refine ⟨⟨full_trace.1.1.1,p.1,p.2.1,⟨fn,rfl,.head _,uniq,by decide +kernel,id⟩,con⟩,
+    ⟨q.1,q.2.1,⟨rfl,?_⟩,sy⟩,⟨r.1,r.2.1,⟨9,rfl,rfl⟩,acc⟩,swap_value 9,
+    fun legal => legal.2.2.1 fn rfl _ direct,full_trace.2.1⟩
+  · intro f eq; change some fn = some f at eq; cases eq; exact ordered_store _
+
 theorem fresh_call :
     let s := VF.history fenced hw [0] (VF.start memory) (trace ++ [submit 0 0 call])
     head fenced s ⟨⟨0,2⟩,call⟩ ∧
@@ -275,6 +331,137 @@ theorem fresh_call :
     fun h => (by simp : (none : Option Nat) ≠ some 9) h,
     fun h => Nat.noConfusion (congrArg Prod.fst (Option.some.inj
       (show some (2,call) = some (0,call) from h.2.1.1)))⟩
+
+-- 缩小到一个元素的同址写入、VST_VLD、重新取值。两次读取分别得到 9、2。
+namespace Reuse
+
+def xs : List AVE.Instruction :=
+  [("arith.constant",[0,0]),("arith.constant",[1,1]),("ave.hir.pge",[2]),
+   ("ave.hir.vload",[3,0,0]),("ave.hir.vload",[4,0,1]),
+   ("ave.hir.masked_store",[0,0,2,4]),("ave.hir.membar",[1]),
+   ("ave.hir.vload",[5,0,0]),("ave.hir.vmul",[6,3,5,2]),
+   ("ave.hir.masked_store",[0,0,2,6])]
+
+def f := function xs (by decide +kernel)
+def item : Item D := .operation 8 [.view 0,.view 1] [0,1] [0]
+def k : Call D := ⟨⟨0,0⟩,item⟩
+def withBody (body : VF.Function D Nat) : Machine D Nat where
+  pipe _ := 0
+  resolve
+    | _,8,[.view 0,.view 1],[0,1],[0] => some body
+    | _,_,_,_,_ => none
+def m := withBody f
+
+theorem decoded : f.code =
+    ⟨[(0,0,0),(1,0,1),(4,0,0)],[(2,(0,0),[1]),(5,(0,0),[0,4])],
+     [⟨3,.vst_vld,[.load 1 (0,1),.load 0 (0,0),.store 2 (0,0)]⟩],[],[]⟩ := rfl
+
+def first : Ev := .internal k (.load 0 (0,0)) (some 9)
+def other : Ev := .internal k (.load 1 (0,1)) (some 2)
+def save : Ev := .internal k (.store 2 (0,0)) (some 2)
+def bar : Ev := .internal k (.membar 3 .vst_vld) none
+def again : Ev := .internal k (.load 4 (0,0)) (some 2)
+def lastWrite (v : Nat) : Ev := .internal k (.store 5 (0,0)) (some v)
+def done : Ev := .outer (.done 0 0 0 item [])
+def start := VF.next m hw [0] (VF.start memory) (submit 0 0 item)
+private theorem unique : f.code.distinct := by unfold Code.distinct; decide +kernel
+
+def reads (rev : Bool) := if rev then [other,first] else [first,other]
+def afterReads (rev : Bool) := VF.history m hw [0] start (reads rev)
+
+private theorem both (rev : Bool) :
+    Steps m hw [0] start (reads rev) ∧
+    (∀ j, ((afterReads rev).frames k.id).seen j ↔ j = 0 ∨ j = 1) := by
+  have ox (r : Frame Nat) : ordered f.code r.seen (.load 0 (0,0)) := by
+    simp [ordered,decoded,Fence.tag,target]
+  have oy (r : Frame Nat) : ordered f.code r.seen (.load 1 (0,1)) := by
+    simp [ordered,decoded,Fence.tag,target]
+  cases rev
+  · refine ⟨⟨inside f rfl rfl unique (by decide +kernel) id (ox _) ⟨rfl,rfl⟩
+        (by intro _ _ h; contradiction) trivial,
+      inside f rfl rfl unique (by decide +kernel) ?_ (oy _) ⟨rfl,rfl⟩
+        (by intro _ _ h; contradiction) trivial,trivial⟩,?_⟩
+    · rintro (h|h) <;> contradiction
+    · intro j; change (j = 1 ∨ j = 0 ∨ False) ↔ _; simp [or_comm]
+  · refine ⟨⟨inside f rfl rfl unique (by decide +kernel) id (oy _) ⟨rfl,rfl⟩
+        (by intro _ _ h; contradiction) trivial,
+      inside f rfl rfl unique (by decide +kernel) ?_ (ox _) ⟨rfl,rfl⟩
+        (by intro _ _ h; contradiction) trivial,trivial⟩,?_⟩
+    · rintro (h|h) <;> contradiction
+    · intro j; change (j = 0 ∨ j = 1 ∨ False) ↔ _; simp
+
+def program : Program D := [(0,.issue 0 8 [.literal (.view 0),.literal (.view 1)] (.ret []))]
+def run (rev : Bool) := submit 0 0 item :: (reads rev ++ [save,bar,again,lastWrite 18,done])
+
+-- Store 2 只依赖 Load 1。程序中更早的 Load 0 尚未发生，Store 5 也尚不能求值。
+theorem unrelated_can_wait :
+    VF.trace_semantics m hw ResourceExamples.alloc program ResourceExamples.env memory
+      [submit 0 0 item,other,save] := by
+  refine (VF.legal_iff ..).mpr ⟨⟨?_,?_⟩,issued_step,(both true).1.1,
+    inside f rfl rfl unique (by decide +kernel) ?_ ?_ ⟨2,rfl,rfl⟩ ?_ rfl,trivial⟩
+  · intro sc mem; obtain rfl := List.mem_singleton.mp mem; exact ⟨[],rfl⟩
+  · simp [program,submit,other,save,project,owner]
+  · rintro (h|h) <;> contradiction
+  · simp [ordered,decoded,Fence.tag,target]
+  · simp [Code.depends,decoded,VF.next,other,record,Frame.record,Tag.index] <;> grind
+
+theorem both_orders (rev : Bool) :
+    VF.trace_semantics m hw ResourceExamples.alloc program ResourceExamples.env memory (run rev) ∧
+    VF.terminated m hw ResourceExamples.alloc program ResourceExamples.env memory (run rev) ∧
+    (VF.history m hw [0] (VF.start memory) (run rev)).obs.contents 0 = some (.stored (.int 18)) := by
+  obtain ⟨prefixOK,seen⟩ := both rev
+  have steps : Steps m hw [0] (afterReads rev) [save,bar,again,lastWrite 18,done] := by
+    have front : head m (afterReads rev) k := by cases rev <;> rfl
+    refine ⟨inside f rfl front unique (by decide +kernel) ?_ ?_ ⟨2,rfl,rfl⟩ ?_ (by cases rev <;> rfl),
+      inside f rfl front unique (by decide +kernel) ?_ ?_ rfl
+        (by intro _ _ h; contradiction) trivial,
+      inside f rfl front unique (by decide +kernel) ?_ ?_ ⟨rfl,rfl⟩
+        (by intro _ _ h; contradiction) trivial,
+      inside f rfl front unique (by decide +kernel) ?_ ?_ ⟨18,rfl,rfl⟩ ?_ (by cases rev <;> rfl),
+      complete k f rfl front ⟨by cases rev <;> rfl,rfl⟩ rfl unique ?_,trivial⟩
+    all_goals simp [VF.next,record,Frame.record,save,bar,again,lastWrite,seen,ordered,
+      decoded,Code.tags,Tag.index,Fence.tag,target,source,Code.depends] <;> grind
+  refine ⟨(VF.legal_iff ..).mpr ⟨⟨?_,?_⟩,issued_step,(steps_append m hw [0]).mpr
+      ⟨prefixOK,steps⟩⟩,⟨?_,?_⟩,?_⟩
+  · intro sc mem; obtain rfl := List.mem_singleton.mp mem; cases rev <;> exact ⟨[],rfl⟩
+  · cases rev <;> simp [run,reads,submit,first,other,save,bar,again,lastWrite,done,project,owner,program]
+  · intro sc mem; obtain rfl := List.mem_singleton.mp mem; cases rev <;> rfl
+  · intro s p
+    cases rev <;> match s,p with | 0,0 | 0,_+1 | _+1,_ => rfl
+  · cases rev <;> rfl
+
+theorem cannot_borrow_first :
+    ¬ dep m (VF.history m hw [0] start [first,other,save,bar]) (lastWrite 18) := by
+  intro order
+  have prior := order f rfl 4 ⟨(0,0),[0,4],rfl,.tail _ (.head _)⟩
+  rcases prior with h|h|h|h|h <;> contradiction
+
+theorem missing_reread (v : Nat) :
+    ¬ compute m hw (VF.history m hw [0] start [first,other,save,bar]) (lastWrite v) :=
+  fun h => (by simp : (none : Option Nat) ≠ some v) h
+
+theorem cannot_use_old_value {v : Nat} (legal :
+    compute m hw (VF.history m hw [0] start [first,other,save,bar,again]) (lastWrite v)) :
+    v = 18 := (Option.some.inj (show some 18 = some v from legal)).symm
+
+theorem no_double_write :
+    ¬ VF.control m (VF.history m hw [0] start [first,other,save]) save := by
+  rintro ⟨_,_,_,_,_,fresh⟩
+  exact fresh (.inl rfl)
+
+-- 反向屏障等待前面的 Load，约束后面的 Store，不阻止后面的 Load。
+def reverseCode :=
+  (AVE.dependencies layout (xs.set 6 ("ave.hir.membar",[2]))).get (by decide +kernel)
+
+theorem reverse_order :
+    ¬ ordered reverseCode (fun j => j = 1) (.membar 3 .vld_vst) ∧
+    ¬ ordered reverseCode (fun j => j = 0 ∨ j = 1 ∨ j = 4) (.store 5 (0,0)) ∧
+    ordered reverseCode (fun _ => False) (.load 4 (0,0)) := by
+  have defs : reverseCode.fences =
+      [⟨3,.vld_vst,[.load 1 (0,1),.load 0 (0,0),.store 2 (0,0)]⟩] := rfl
+  simp [ordered,defs,Fence.tag,Tag.index,source,target]
+
+end Reuse
 
 -- V 管道顺序发射一次读、普通复制、另一种 VF。第二条流也发射一次读。
 namespace Calls
@@ -394,5 +581,24 @@ theorem identical_calls :
     simp at eq
 
 end Calls
+
+-- 只读到乘数零时，D1 要求另一个来源先发生，E1 也无法计算乘法。
+theorem zero_still_needs_load :
+    let prod := function product (by decide +kernel)
+    let m := Reuse.withBody prod
+    let mem := update memory 1 (some (.stored (.int 0)))
+    let before := next m hw [0] (VF.start mem) (submit 0 0 Reuse.item)
+    let zero : Ev := .internal Reuse.k (.load 1 (0,1)) (some 0)
+    let afterRead := next m hw [0] before zero
+    let write : Ev := .internal Reuse.k (.store 2 (0,0)) (some 0)
+    valid m before zero ∧ ¬ compute m hw afterRead write ∧ ¬ dep m afterRead write := by
+  intro prod m mem before zero afterRead write
+  have unique : prod.code.distinct := by unfold Code.distinct prod; decide +kernel
+  have present : Tag.load 1 (0,1) ∈ prod.code.tags := by unfold prod; decide +kernel
+  refine ⟨inside prod rfl rfl unique present id (by intro _ h; contradiction)
+      ⟨rfl,rfl⟩ (by intro _ _ h; contradiction) trivial,?_,?_⟩
+  · exact fun h => (by simp : (none : Option Nat) ≠ some 0) h
+  · intro order
+    rcases order prod rfl 0 ⟨(0,0),[0,1],rfl,.head _⟩ with h|h <;> contradiction
 
 end CoreTrace.VFExamples
