@@ -1,70 +1,103 @@
 import CoreLanguage.Axiomatic.TraceSemantics
 
-/- 一条轨迹含流水线事件和一个 AIV 的向量访存。地址单位由视图指定。 -/
+import CoreLanguage.Axiomatic.Origins
+
+/- 每个 block 一条轨迹。每条 AIV 执行流有一条 VF 队列，可以调用不同的函数。 -/
 namespace CoreTrace.VF
 
+-- 视图编号和相对于视图起点的元素偏移。实际位置由绑定的内存布局计算。
 abbrev Address := Nat × Nat
 abbrev Reads (V : Type) := Nat → Option V
 abbrev StoreFn (V : Type) := Reads V → Option V
-abbrev Samples (V : Type) := Address → Option V
 
 inductive Direction where
   | vst_vld | vld_vst
   deriving DecidableEq
 
+-- j 按程序实例化顺序编号。地址和方向是要与程序核对的属性。
 inductive Tag where
-  | load (address : Address)
-  | store (address : Address)
-  | membar (direction : Direction) (ordinal : Nat)
+  | load (j : Nat) (address : Address)
+  | store (j : Nat) (address : Address)
+  | membar (j : Nat) (direction : Direction)
   deriving DecidableEq
 
--- 屏障记录它之前的访存。后续操作只检查方向指定的依赖。
+def Tag.index : Tag → Nat
+  | .load j _ | .store j _ | .membar j _ => j
+
 structure Fence where
+  index : Nat
   direction : Direction
   before : List Tag
-  ordinal : Nat
 
-def Fence.tag (f : Fence) := Tag.membar f.direction f.ordinal
+def Fence.tag (f : Fence) := Tag.membar f.index f.direction
 
 structure Code where
-  accesses : List Tag
+  loads : List (Nat × Address)
+  stores : List (Nat × Address × List Nat)
   fences : List Fence
+  limits : List (Nat × Nat) := [] -- 非 ALL 的 Store 记录有效前缀长度
+  outside : List Nat := [] -- 原始多维索引越界，仅供安全检查
 
-def Code.tags (c : Code) := c.accesses ++ c.fences.map Fence.tag
+def Code.tags (c : Code) :=
+  c.loads.map (fun p => Tag.load p.1 p.2) ++
+  c.stores.map (fun p => Tag.store p.1 p.2.1) ++ c.fences.map Fence.tag
+
+def Code.distinct (c : Code) := (c.tags.map Tag.index).Nodup
+
+-- 依赖的两端均为指令编号。地址相同不产生也不合并寄存器依赖。
+def Code.depends (c : Code) (src dst : Nat) :=
+  ∃ a sources, c.stores.lookup dst = some (a,sources) ∧ src ∈ sources
 
 def source : Direction → Tag → Bool
-  | .vst_vld, .store _ | .vld_vst, .load _ => true
+  | .vst_vld, .store .. | .vld_vst, .load .. => true
   | _, _ => false
 
 def target : Direction → Tag → Bool
-  | .vst_vld, .load _ | .vld_vst, .store _ => true
+  | .vst_vld, .load .. | .vld_vst, .store .. => true
   | _, _ => false
 
-def ordered (c : Code) (seen : Tag → Prop) (t : Tag) : Prop :=
+def ordered (c : Code) (seen : Nat → Prop) (t : Tag) : Prop :=
   ∀ f ∈ c.fences,
-    (t = f.tag → ∀ u ∈ f.before, source f.direction u = true → seen u) ∧
-    (target f.direction t = true → t ∉ f.before → seen f.tag)
+    (t = f.tag → ∀ u ∈ f.before, source f.direction u = true → seen u.index) ∧
+    (target f.direction t = true → t ∉ f.before → seen f.index)
 
--- 当前接口为每个 AIV 指定一个调用入口。每次调用中每个地址各读、写至多一次。
-structure Machine (D : Domains) (V : Type) where
-  stream : Nat
-  pipe : Nat
-  item : Item D
-  operation : ∃ op args reads writes, item = .operation op args reads writes
+-- 已绑定实参的 VF。普通操作不产生 Function。
+structure Function (D : Domains) (V : Type) where
   code : Code
   read : Memory D → Address → Option V
-  write : Memory D → Address → V → Option (Memory D)
-  value : Samples V → Address → Option V
+  write : Memory D → Option Nat → Address → V → Option (Memory D)
+  stores : Option (List (Nat × StoreFn V))
+
+def Function.commit (f : Function D V) (mem : Memory D) (j : Nat) (a : Address) (v : V) :=
+  f.write mem (f.code.limits.lookup j) a v
+
+-- 只向目标 Store 提供其 SSA 来源的实际读值。缺失的记录仍为 none。
+def Function.evalStore (f : Function D V) (dst : Nat) (reads : Reads V) : Option V := do
+  let (_,deps) ← f.code.stores.lookup dst
+  let evaluate ← (← f.stores).lookup dst
+  evaluate (fun src => if src ∈ deps then reads src else none)
+
+structure Machine (D : Domains) (V : Type) where
+  pipe : Nat → Nat
+  resolve (stream opcode : Nat) (args : List (Value D)) (reads writes : List Nat) :
+    Option (Function D V)
+
+structure Call (D : Domains) where
+  id : IssueId
+  item : Item D
 
 inductive Event (D : Domains) (V : Type) where
   | outer (event : CoreTrace.Event D)
-  | internal (callId : Nat) (tag : Tag) (value : Option V)
+  | internal (call : Call D) (tag : Tag) (value : Option V)
+
+structure Frame (V : Type) where
+  seen : Nat → Prop := fun _ => False
+  reads : Reads V := fun _ => none
 
 structure State (D : Domains) (V : Type) where
   obs : Observations D
-  epoch : Nat := 0
-  seen : Tag → Prop := fun _ => False
-  samples : Samples V := fun _ => none
+  origins : Origins D := {}
+  frames : IssueId → Frame V := fun _ => {}
 
 variable {D : Domains} {V : Type} (m : Machine D V) (h : Hardware D) (active : List Nat)
 
@@ -76,50 +109,103 @@ def project (t : List (Event D V)) : List (CoreTrace.Event D) :=
 @[simp] theorem project_append (t u : List (Event D V)) :
     project (t ++ u) = project t ++ project u := List.filterMap_append
 
+def identify (s : State D V) : Event D V → Option EventId
+  | .outer e => s.origins.identify e
+  | .internal c t _ => some (.internal c.id t.index)
+
+def body (stream : Nat) : Item D → Option (Function D V)
+  | .operation op args r w => m.resolve stream op args r w
+  | _ => none
+
 def retiring : CoreTrace.Event D → Bool
-  | .done s p _ (.operation ..) _ => s == m.stream && p == m.pipe
+  | .done u p _ i _ => p == m.pipe u && (body m u i).isSome
   | _ => false
 
-def head (o : Observations D) := (o.pending m.stream m.pipe)[0]? = some m.item
+def head (s : State D V) (c : Call D) :=
+  (s.origins.pending c.id.stream (m.pipe c.id.stream))[0]? = some (c.id.ordinal,c.item)
 
-def record (s : State D V) (tag : Tag) (v : Option V) : State D V :=
+def pending (s : State D V) (c : Call D) :=
+  (c.id.ordinal,c.item) ∈ s.origins.pending c.id.stream (m.pipe c.id.stream)
+
+def Frame.record (r : Frame V) (t : Tag) (v : Option V) : Frame V where
+  seen k := k = t.index ∨ r.seen k
+  reads := match t with
+    | .load j _ => update r.reads j v
+    | _ => r.reads
+
+def record (s : State D V) (c : Call D) (t : Tag) (v : Option V) : State D V :=
   { s with
-    seen := fun u => u = tag ∨ s.seen u
-    samples := match tag with
-      | .load a => fun b => if b = a then v else s.samples b
-      | _ => s.samples
-    obs := match tag, v with
-      | .store a, some value =>
-        { s.obs with contents := (m.write s.obs.contents a value).getD s.obs.contents }
+    frames := fun id => if id = c.id then (s.frames id).record t v else s.frames id
+    obs := match t, v with
+      | .store j a, some value =>
+        { s.obs with contents := fun addr => do
+            let f ← body m c.id.stream c.item
+            let mem ← f.commit s.obs.contents j a value
+            mem addr }
       | _, _ => s.obs }
 
 def next (s : State D V) : Event D V → State D V
   | .outer e =>
-    let obs := after h active s.obs e
-    if retiring m e then { obs, epoch := s.epoch + 1 } else { s with obs }
-  | .internal _ tag value => record m s tag value
+    { obs := after h active s.obs e
+      origins := s.origins.advance h e
+      frames := if retiring m e then
+        match s.origins.identify e with
+        | some (.done retired _) => fun id => if id = retired then {} else s.frames id
+        | _ => s.frames
+      else s.frames }
+  | .internal c tag value => record m s c tag value
 
 def history (s : State D V) (t : List (Event D V)) := t.foldl (next m h active) s
 
+-- C2–C4。C2 核对发射来源和调用条目，S5 进一步要求它位于队首。
 def control (s : State D V) : Event D V → Prop
   | .outer e => retiring m e = true →
-      e = .done m.stream m.pipe 0 m.item [] ∧ ∀ t ∈ m.code.tags, s.seen t
-  | .internal id t _ => id = s.epoch ∧ t ∈ m.code.tags ∧ ¬ s.seen t
+      ∃ c f, e = .done c.id.stream (m.pipe c.id.stream) 0 c.item [] ∧
+        head m s c ∧ body m c.id.stream c.item = some f ∧ f.code.distinct ∧
+        ∀ t ∈ f.code.tags, (s.frames c.id).seen t.index
+  | .internal c t _ =>
+      ∃ f, body m c.id.stream c.item = some f ∧ pending m s c ∧ f.code.distinct ∧
+        t ∈ f.code.tags ∧ ¬ (s.frames c.id).seen t.index
 
+-- S1–S4 不变。S5 只允许当前队首调用执行。S6 在本次调用内检查方向。
 def sync (s : State D V) : Event D V → Prop
   | .outer e => queue_law s.obs e ∧ flag_law h active s.obs e
-  | .internal _ t _ => head m s.obs ∧ ordered m.code s.seen t
+  | .internal c t _ => head m s c ∧
+      ∀ f, body m c.id.stream c.item = some f → ordered f.code (s.frames c.id).seen t
 
 def access (s : State D V) : Event D V → Prop
   | .outer e => retiring m e = false → access_law h s.obs e
-  | .internal _ (.load a) v => v.isSome = true ∧ m.read s.obs.contents a = v
-  | .internal _ (.store a) v => ∃ x, v = some x ∧ (m.write s.obs.contents a x).isSome = true
+  | .internal c (.load _ a) v => v.isSome = true ∧
+      (body m c.id.stream c.item).bind (fun f => f.read s.obs.contents a) = v
+  | .internal c (.store j a) v => ∃ x, v = some x ∧
+      ((body m c.id.stream c.item).bind (fun f => f.commit s.obs.contents j a x)).isSome = true
   | .internal _ (.membar ..) v => v = none
 
-def data (s : State D V) : Event D V → Prop
-  | .outer e => retiring m e = false → data_law h s.obs e
-  | .internal _ (.store a) v => m.value s.samples a = v
+theorem store_effect {s : State D V} {c j a x} {f : Function D V}
+    (bound : body m c.id.stream c.item = some f)
+    (ok : access m h s (.internal c (.store j a) (some x))) :
+    f.commit s.obs.contents j a x = some (record m s c (.store j a) (some x)).obs.contents := by
+  obtain ⟨_,eq,success⟩ := ok
+  cases eq
+  rw [bound] at success
+  obtain ⟨mem,written⟩ := Option.isSome_iff_exists.mp success
+  change f.commit _ _ _ _ = some mem at written
+  simp [record,bound,written]
+
+-- D1 与 E1 均按发射身份隔离。D1 保留全部 SSA 来源，不查看向量值。
+def dep (s : State D V) : Event D V → Prop
+  | .internal c (.store dst _) _ =>
+      ∀ f, body m c.id.stream c.item = some f →
+        ∀ src, f.code.depends src dst → (s.frames c.id).seen src
   | _ => True
+
+-- E1 在写入点只求该次 Store。无法解析、缺少读值或没有写入载荷都不能通过。
+def compute (s : State D V) : Event D V → Prop
+  | .outer e => retiring m e = false → data_law h s.obs e
+  | .internal c (.store j _) (some w) =>
+      (body m c.id.stream c.item).bind (fun f => f.evalStore j (s.frames c.id).reads) = some w
+  | .internal _ (.store ..) none => False
+  | .internal .. => True
 
 abbrev Rule (D : Domains) (V : Type) := State D V → Event D V → Prop
 def throughout (test : Rule D V) (s : State D V) : List (Event D V) → Prop
@@ -127,25 +213,38 @@ def throughout (test : Rule D V) (s : State D V) : List (Event D V) → Prop
   | e :: t => test s e ∧ throughout test (next m h active s e) t
 
 def step (s : State D V) (e : Event D V) :=
-  control m s e ∧ sync m h active s e ∧ access m h s e ∧ data m h s e
+  control m s e ∧ sync m h active s e ∧ access m h s e ∧ dep m s e ∧ compute m h s e
 
 abbrev Steps := throughout m h active (step m h active)
 abbrev A_sync := throughout m h active (sync m h active)
 abbrev A_memory := throughout m h active (access m h)
-abbrev A_data := throughout m h active (data m h)
+abbrev A_dep := throughout m h active (dep m)
+abbrev A_compute := throughout m h active (compute m h)
 def A_control (alloc : Allocator D) (program : Program D) (env : Nat → Environment D)
     (s : State D V) (t : List (Event D V)) :=
-  candidate h alloc program env (project t) ∧ m.code.tags.Nodup ∧
+  candidate h alloc program env (project t) ∧
     throughout m h active (control m) s t
 
 def start (memory : Memory D) : State D V := { obs := initial memory }
+
+theorem history_origins (mem : Memory D) (t : List (Event D V)) :
+    (history m h active (start mem) t).origins = Origins.replay h (project t) := by
+  suffices ∀ s : State D V, (history m h active s t).origins =
+      (project t).foldl (fun q e => q.advance h e) s.origins from this (start mem)
+  induction t with
+  | nil => exact fun _ => rfl
+  | cons e t ih =>
+    intro s
+    cases e with
+    | outer e => exact ih (next m h active s (.outer e))
+    | internal c t v => exact ih (next m h active s (.internal c t v))
 
 def trace_semantics (alloc : Allocator D) (program : Program D) (env : Nat → Environment D)
     (memory : Memory D) (t : List (Event D V)) :=
   let streams := program.map Prod.fst
   let s : State D V := start memory
   A_control m h streams alloc program env s t ∧ A_sync m h streams s t ∧
-  A_memory m h streams s t ∧ A_data m h streams s t
+  A_memory m h streams s t ∧ A_dep m h streams s t ∧ A_compute m h streams s t
 
 def terminated (alloc : Allocator D) (program : Program D) (env : Nat → Environment D)
     (memory : Memory D) (t : List (Event D V)) :=
@@ -169,16 +268,16 @@ end GridExecution
 
 theorem steps_iff (s : State D V) (t : List (Event D V)) :
     Steps m h active s t ↔ throughout m h active (control m) s t ∧ A_sync m h active s t ∧
-      A_memory m h active s t ∧ A_data m h active s t := by
+      A_memory m h active s t ∧ A_dep m h active s t ∧ A_compute m h active s t := by
   induction t generalizing s with
-  | nil => simp [Steps, A_sync, A_memory, A_data, throughout]
+  | nil => simp [Steps, A_sync, A_memory, A_dep, A_compute, throughout]
   | cons e t ih =>
-    unfold Steps A_sync A_memory A_data at *
+    unfold Steps A_sync A_memory A_dep A_compute at *
     simp only [throughout, ih, step]
     grind
 
 theorem legal_iff {a p env mem t} :
-    trace_semantics m h a p env mem t ↔ candidate h a p env (project t) ∧ m.code.tags.Nodup ∧
+    trace_semantics m h a p env mem t ↔ candidate h a p env (project t) ∧
       Steps m h (p.map Prod.fst) (start mem) t := by
   rw [steps_iff]
   simp only [trace_semantics, A_control, and_assoc]
@@ -196,8 +295,8 @@ theorem prefix_closed {a p env mem t u}
     (legal : trace_semantics m h a p env mem (t ++ u)) :
     trace_semantics m h a p env mem t := by
   rw [legal_iff,project_append,steps_append] at legal
-  obtain ⟨⟨plans,owners⟩,unique,first,_⟩ := legal
-  refine (legal_iff ..).mpr ⟨⟨?_,fun e he => owners e (List.mem_append_left _ he)⟩,unique,first⟩
+  obtain ⟨⟨plans,owners⟩,first,_⟩ := legal
+  refine (legal_iff ..).mpr ⟨⟨?_,fun e he => owners e (List.mem_append_left _ he)⟩,first⟩
   intro entry member
   obtain ⟨rest,eq⟩ := plans entry member
   exact ⟨issued_by entry.1 (project u) ++ rest,by rw [eq,issued_append,List.append_assoc]⟩
@@ -222,7 +321,7 @@ theorem after_sync {o p : Observations D} (eq : SameSync o p) (e : CoreTrace.Eve
 theorem next_sync (s : State D V) (e : Event D V) :
     SameSync (next m h active s e).obs (CoreTrace.history h active s.obs (project [e])) := by
   cases e with
-  | outer e => simp only [next]; split <;> exact ⟨rfl,rfl⟩
+  | outer e => exact ⟨rfl,rfl⟩
   | internal _ tag value => cases tag <;> cases value <;> exact ⟨rfl,rfl⟩
 
 theorem history_sync (s : State D V) (t : List (Event D V)) :
@@ -276,5 +375,48 @@ theorem sync_projection (s : State D V) (t : List (Event D V)) (valid : A_sync m
     | done _ _ _ item _ =>
       cases item <;> simpa only [queue_law,flag_law,flag_ok,same.token,same.pending] using atEvent
   exact ⟨fun a e b eq => (both a e b eq).1,fun a e b eq => (both a e b eq).2⟩
+
+-- 直接在含内部事件的轨迹上恢复来源。内部事件不占用发射序号。
+theorem history_erases (mem : Memory D) (t : List (Event D V)) :
+    let s := history m h active (start mem) t
+    s.origins.Erases s.obs := by
+  intro s u p
+  unfold s
+  rw [history_origins,(history_sync m h active (start mem) t).pending]
+  exact Origins.erase h active mem (project t) u p
+
+theorem issue_id (mem : Memory D) (t : List (Event D V)) (u : Nat) (a : Action D) :
+    identify (history m h active (start mem) t) (.outer (.issued u a)) =
+      some (.issue ⟨u,(issued_by u (project t)).length⟩) := by
+  simp [identify,history_origins,Origins.identify,Origins.count_issued]
+
+theorem done_source (mem : Memory D) (t : List (Event D V)) {u p j i patch}
+    (ok : sync m h active (history m h active (start mem) t) (.outer (.done u p j i patch))) :
+    ∃ n a, identify (history m h active (start mem) t) (.outer (.done u p j i patch)) =
+      some (.done ⟨u,n⟩ p) ∧ (issued_by u (project t))[n]? = some a ∧ i ∈ arrival h u a u p := by
+  simp only [identify,history_origins]
+  apply Origins.match_done h active mem (project t)
+  have law := ok.1
+  simp only [queue_law,(history_sync m h active (start mem) t).pending] at law
+  exact law
+
+theorem internal_source (mem : Memory D) (t : List (Event D V)) {c tag v}
+    (ok : control m (history m h active (start mem) t) (.internal c tag v)) :
+    (issued_by c.id.stream (project t))[c.id.ordinal]? =
+      some (.submit (m.pipe c.id.stream) c.item) := by
+  obtain ⟨f,bound,member,_⟩ := ok
+  unfold pending at member
+  rw [history_origins] at member
+  obtain ⟨a,get,arr⟩ := Origins.source h (project t) _ _ _ _ member
+  cases a with
+  | submit p i =>
+    simp [arrival] at arr
+    rw [arr.1,arr.2]
+    exact get
+  | fence =>
+    simp [arrival] at arr
+    rw [arr.2] at bound
+    contradiction
+  | _ => simp [arrival] at arr
 
 end CoreTrace.VF

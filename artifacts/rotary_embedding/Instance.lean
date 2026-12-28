@@ -69,12 +69,15 @@ theorem checked : computes arith heads vectorOps := by
   intro cs x
   checkReduction
 
-theorem event_code : Fine.matchesCode (body arith) := by
-  intro samples
+theorem event_code : Fine.matchesCode (body arith) := by unfold Fine.matchesCode; checkReduction
+
+theorem event_values : Fine.matchesValues (body arith) := by
+  unfold Fine.matchesValues
   checkReduction
 
 theorem refines : Fine.Correct (body arith) (vf arith) :=
-  ⟨event_code arith,by change 0 < heads; decide +kernel,values _ _ (vector_success arith) (checked arith),
+  ⟨event_code arith,event_values arith,by change 0 < heads; decide +kernel,
+    values _ _ (vector_success arith) (checked arith),
     fun cs x => (vf_returns arith cs x).2⟩
 
 theorem run_eq : run arith grid X CS = Fine.Run (body arith) (compiledShape grid) X CS :=
@@ -133,6 +136,7 @@ theorem rotate_correct (X CS : Nat → Rat) {traces : Fine.Traces (compiledShape
 
 #print axioms checked
 #print axioms event_code
+#print axioms event_values
 #print axioms refines
 #print axioms lower_success
 #print axioms vector_success

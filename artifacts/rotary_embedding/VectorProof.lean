@@ -6,112 +6,178 @@ open CoreTrace Pipeline General
 variable {A : Type} {b : Body A} {vf : Block A → Block A → Block A}
   {cs x : Block A} {s : State A}
 
-def original (cs x : Block A) (a : VF.Address) :=
-  if a.1 = 0 then cs a.2 else x a.2
+-- 用实际发射序号 n 选择当前调用。其余调用的状态在单流程序中始终为空。
+variable {n : Nat}
+abbrev frame (s : State A) (n : Nat) := s.frames ⟨0,n⟩
 
--- 未写入的 X 仍为入口值。已写入的向量必定先被读过，寄存器继续保存其旧值。
+def original (h : Nat) (cs x : Block A) (j : Nat) :=
+  let a := label h j
+  known (if a.1 = 0 then cs a.2 else x a.2)
+
+def Only (n : Nat) (s : State A) := ∀ id, id ≠ (⟨0,n⟩ : IssueId) → s.frames id = {}
+
 structure Consistent (b : Body A) (vf : Block A → Block A → Block A)
-    (cs x : Block A) (s : State A) : Prop where
+    (cs x : Block A) (n : Nat) (s : State A) : Prop where
   coeff : s.obs.contents Addr.ubCS = some (buffer cs)
-  sampled : ∀ a v, s.samples a = some v → s.seen (.load a) ∧ v = original cs x a
-  present : ∀ a, s.seen (.load a) → s.samples a = some (original cs x a)
-  changed : ∀ i, s.seen (.store (1,i)) → s.seen (.load (1,i)) ∧ i < 8*b.heads
-  memory : ∃ y, s.obs.contents Addr.ubX = some (buffer y) ∧
-    ∀ i, (s.seen (.store (1,i)) → y i = vf cs x i) ∧ (¬ s.seen (.store (1,i)) → y i = x i)
+  recorded : ∀ p ∈ loads b.heads, (frame s n).seen p.1 →
+    (frame s n).reads p.1 = some (original b.heads cs x p.1)
+  changed : ∀ i, (frame s n).seen (writeId b.heads i) →
+    (frame s n).seen (xId b.heads i) ∧ i < 8*b.heads
+  memory : ∃ y, s.obs.contents Addr.ubX = some (buffer y) ∧ ∀ i,
+    ((frame s n).seen (writeId b.heads i) → y i = vf cs x i) ∧
+    (¬ (frame s n).seen (writeId b.heads i) → y i = x i)
+  others : Only n s
 
-theorem Consistent.initial {o : Obs (Block A)} {epoch : Nat}
+theorem Consistent.initial {o : Obs (Block A)} {q : Origins (Domain A)}
     (hc : o.contents Addr.ubCS = some (buffer cs)) (hx : o.contents Addr.ubX = some (buffer x)) :
-    Consistent b vf cs x { obs := o, epoch } :=
-  ⟨hc,by simp,by simp,by simp,x,hx,by simp⟩
+    Consistent b vf cs x n { obs := o, origins := q } :=
+  ⟨hc,fun _ _ h => False.elim h,fun _ h => False.elim h,⟨x,hx,fun _ => ⟨False.elim,fun _ => rfl⟩⟩,
+    fun _ _ => rfl⟩
 
-theorem Consistent.read_old (inv : Consistent b vf cs x s)
-    {a : VF.Address} (valid : a ∈ loads b.heads) (fresh : ¬ s.seen (.load a)) :
-    read s.obs.contents a = some (original cs x a) := by
-  simp only [loads, List.mem_append, List.mem_map] at valid
-  rcases valid with ⟨i,_,rfl⟩ | ⟨i,_,rfl⟩
-  · simp [read, inv.coeff, original,buffer,data]
+theorem slot_cs (h : Nat) {i : Nat} (hi : i < 8) :
+    slot h (ubSpan h (0,i*64) false) = some (Addr.ubCS,i) := by
+  simp [slot,ubSpan,ubView,Location.Span.start]
+  refine ⟨by omega,?_⟩
+  split <;> simp <;> omega
+
+theorem slot_x {h i : Nat} (hi : i < 8*h) (w : Bool) :
+    slot h (ubSpan h (1,i*64) w) = some (Addr.ubX,i) := by
+  simp [slot,ubSpan,ubView,Location.Span.start]
+  refine ⟨by omega,?_⟩
+  split <;> simp <;> omega
+
+theorem commit_x (ok : Correct b vf) {i : Nat} (hi : i < 8*b.heads)
+    {mem : Memory (Domain A)} {y : Block A} (eq : mem Addr.ubX = some (buffer y)) (v : Lanes A) :
+    (function b).commit mem (writeId b.heads i) (1,i*64) (known v) =
+      some (update mem Addr.ubX (some (buffer (update y i v)))) := by
+  rw [VF.Function.commit,code_eq ok]
+  change write b.heads mem none (1,i*64) (known v) = _
+  simp [write,slot_x hi,eq,replace,known,buffer,data]
+
+theorem Consistent.read_old (inv : Consistent b vf cs x n s) (ok : Correct b vf)
+    {p : Nat × VF.Address} (valid : p ∈ loads b.heads) (fresh : ¬ (frame s n).seen p.1) :
+    read b.heads s.obs.contents p.2 = some (original b.heads cs x p.1) := by
+  simp only [loads,List.mem_append,List.mem_map] at valid
+  rcases valid with ⟨i,hi,rfl⟩ | ⟨i,hi,rfl⟩
+  · simp [read,slot_cs _ (List.mem_range.mp hi),inv.coeff,original,buffer,data,cellValues,parts]
+    rfl
   · obtain ⟨y,eq,atIndex⟩ := inv.memory
     have same := (atIndex i).2 (fun w => fresh (inv.changed i w).1)
-    simp [read,eq,original,buffer,data,same]
+    simp [read,slot_x (List.mem_range.mp hi),eq,original,buffer,data,same,label_x ok.positive,
+      cellValues,parts]
+    rfl
 
-theorem Consistent.correct_store (inv : Consistent b vf cs x s) (ok : Correct b vf)
-    {i : Nat} (bound : i < 8*b.heads) {v : Lanes A} (value : formula b s.samples i = some v) :
-    s.seen (.load (1,i)) ∧ v = vf cs x i := by
-  rw [ok.inside cs x i bound]
+theorem write_ne_load {p : Nat × VF.Address} (pos : 0 < h) (hp : p ∈ loads h) (k : Nat) :
+    writeId h k ≠ p.1 := by
+  intro same
+  have bad := congrArg (label h) same
+  simp only [loads,List.mem_append,List.mem_map] at hp
+  rcases hp with ⟨_,_,rfl⟩|⟨_,_,rfl⟩ <;>
+    simp [label_write pos,label_x pos] at bad
+
+theorem source_load (ok : Correct b vf) {i a : Nat} (hi : i < 8*b.heads)
+    (dep : (function b).code.depends a (writeId b.heads i)) :
+    ∃ p ∈ loads b.heads, p.1 = a := by
+  have row : i / 2 / b.heads < 4 := (Nat.div_lt_iff_lt_mul ok.positive).mpr (by omega)
+  rcases (dependency_iff ok hi _).mp dep with rfl|rfl|rfl|rfl
+  · exact ⟨_,List.mem_append_right _ (List.mem_map.mpr ⟨2*(i/2),List.mem_range.mpr (by omega),rfl⟩),rfl⟩
+  · exact ⟨_,List.mem_append_right _ (List.mem_map.mpr ⟨2*(i/2)+1,List.mem_range.mpr (by omega),rfl⟩),rfl⟩
+  · exact ⟨_,List.mem_append_left _ (List.mem_map.mpr ⟨2*(i/2/b.heads),List.mem_range.mpr (by omega),rfl⟩),rfl⟩
+  · exact ⟨_,List.mem_append_left _ (List.mem_map.mpr ⟨2*(i/2/b.heads)+1,List.mem_range.mpr (by omega),rfl⟩),rfl⟩
+
+-- D1 给出四个已发生的读取，内存不变式确定每个编号的旧值。直接求本次写入。
+theorem Consistent.correct_store (inv : Consistent b vf cs x n s) (ok : Correct b vf)
+    {i : Nat} (bound : i < 8*b.heads)
+    (dep : ∀ j, (function b).code.depends j (writeId b.heads i) → (frame s n).seen j) :
+    (frame s n).seen (xId b.heads i) ∧
+    (function b).evalStore (writeId b.heads i) (frame s n).reads = some (known (vf cs x i)) := by
   let lo := 2 * (i / 2)
   let c := 2 * (i / 2 / b.heads)
-  have both (a : VF.Address) : s.samples a ≠ none →
-      s.seen (.load a) ∧ s.samples a = some (original cs x a) := by
-    intro ne
-    obtain ⟨r,eq⟩ := Option.ne_none_iff_exists'.mp ne
-    have seen := (inv.sampled a r eq).1
-    exact ⟨seen,inv.present a seen⟩
-  have defined : s.samples (1,lo) ≠ none ∧ s.samples (1,lo+1) ≠ none ∧
-      s.samples (0,c) ≠ none ∧ s.samples (0,c+1) ≠ none := by
-    simp only [formula, ← show lo = 2*(i/2) from rfl, ← show c = 2*(i/2/b.heads) from rfl] at value
-    split at value <;> simp [AVE.binary, Option.bind_eq_some_iff,Option.map_eq_some_iff] at value <;> grind
-  obtain ⟨xl,l⟩ := both _ defined.1
-  obtain ⟨xh,h⟩ := both _ defined.2.1
-  have co := (both _ defined.2.2.1).2
-  have si := (both _ defined.2.2.2).2
+  let r := fun j => if j ∈ sources b.heads i then (frame s n).reads j else none
+  have old (j : Nat) (d : (function b).code.depends j (writeId b.heads i)) :
+      r j = some (original b.heads cs x j) := by
+    obtain ⟨p,hp,rfl⟩ := source_load ok bound d
+    have present : p.1 ∈ sources b.heads i := by
+      obtain ⟨_,_,eq,mem⟩ := d
+      rw [code_eq ok,pattern,lookup_writes _ ok.positive bound] at eq
+      rw [(Prod.mk.inj (Option.some.inj eq)).2]
+      exact mem
+    exact (if_pos present).trans (inv.recorded p hp (dep _ d))
+  have xl := (dependency_iff ok bound (xId b.heads lo)).mpr (.inl rfl)
+  have xh := (dependency_iff ok bound (xId b.heads (lo+1))).mpr (.inr (.inl rfl))
+  have co := (dependency_iff ok bound (csId b.heads c)).mpr (.inr (.inr (.inl rfl)))
+  have si := (dependency_iff ok bound (csId b.heads (c+1))).mpr (.inr (.inr (.inr rfl)))
   constructor
   · rcases show i = lo ∨ i = lo + 1 by unfold lo; omega with eq|eq
-    · exact eq.symm ▸ xl
-    · exact eq.symm ▸ xh
-  · unfold lo c at *
-    simp only [formula,l,h,co,si] at value
-    funext lane
-    split at value <;> rename_i par <;> simp [vectorResult,par] <;>
-      exact congrFun (Option.some.inj value).symm lane
+    · rw [eq]; exact dep _ xl
+    · rw [eq]; exact dep _ xh
+  · rw [store_value ok _ bound,ok.inside _ _ i bound]
+    change rowFunction b i r = _
+    unfold lo c at *
+    by_cases even : i % 2 == 0 <;>
+      simp [rowFunction,even,AVE.onReads,old _ xl,old _ xh,old _ co,old _ si,original,
+        label_x ok.positive,tracked,VectorCall.lanes] <;> funext lane <;> simp [vectorResult,even,known,liftOp]
 
-theorem Consistent.advance (inv : Consistent b vf cs x s) (ok : Correct b vf)
-    {id t v} {hw : Hardware (Domain A)} {active}
-    (valid : VF.step (machine b) hw active s (.internal id t v)) :
-    Consistent b vf cs x (VF.record (machine b) s t v) ∧
-      ∀ a, a ≠ Addr.ubX → (VF.record (machine b) s t v).obs.contents a = s.obs.contents a := by
-  obtain ⟨⟨_,member,fresh⟩,_,access,dataOK⟩ := valid
-  rcases (tag_iff ok t).mp member with ⟨a,ha,rfl⟩|⟨i,hi,rfl⟩
-  · have eq := access.2
-    change read s.obs.contents a = v at eq
-    rw [inv.read_old ha fresh] at eq
+theorem frame_record (s : State A) (n : Nat) (t v) :
+    frame (VF.record (machine b) s (call n) t v) n = (frame s n).record t v := by
+  simp [VF.record,frame,call]
+
+theorem Consistent.advance (inv : Consistent b vf cs x n s) (ok : Correct b vf)
+    {t v} {hw : Hardware (Domain A)} {active}
+    (valid : VF.step (machine b) hw active s (.internal (call n) t v)) :
+    Consistent b vf cs x n (VF.record (machine b) s (call n) t v) ∧
+      ∀ a, a ≠ Addr.ubX → (VF.record (machine b) s (call n) t v).obs.contents a = s.obs.contents a := by
+  obtain ⟨⟨f,bound,_,_,member,fresh⟩,_,access,dep,compute⟩ := valid
+  have bind : VF.body (machine b) (call (A := A) n).id.stream (call (A := A) n).item = some (function b) := rfl
+  obtain rfl := Option.some.inj (bind.symm.trans bound)
+  have other : Only n (VF.record (machine b) s (call n) t v) := by
+    intro id ne
+    have diff : id ≠ (call (A := A) n).id := ne
+    simp only [VF.record,if_neg diff,inv.others id ne]
+  rcases (tag_iff ok t).mp member with ⟨p,hp,rfl⟩|⟨i,hi,rfl⟩
+  · have eq : read b.heads s.obs.contents p.2 = v := access.2
+    rw [inv.read_old ok hp fresh] at eq
     subst v
-    refine ⟨⟨inv.coeff,?_,?_,?_,?_⟩,fun _ _ => rfl⟩
-    · intro j w
-      simp only [VF.record, VF.Tag.load.injEq]
-      split
-      · rintro h; exact ⟨.inl (by assumption),by grind⟩
-      · exact fun h => ⟨.inr (inv.sampled j w h).1,(inv.sampled j w h).2⟩
-    · intro j
-      simp only [VF.record, VF.Tag.load.injEq]
-      split <;> grind [Consistent.present]
-    · simp only [VF.record, reduceCtorEq, false_or]
-      exact fun i h => ⟨.inr (inv.changed i h).1,(inv.changed i h).2⟩
-    · simpa [VF.record] using inv.memory
+    have ne := write_ne_load ok.positive hp
+    refine ⟨⟨inv.coeff,?_,?_,?_,other⟩,fun _ _ => rfl⟩
+    · rw [frame_record]
+      intro q hq seen
+      by_cases eq : q.1 = p.1
+      · simp [VF.Frame.record,update,eq]
+      · simpa [VF.Frame.record,update,eq] using inv.recorded q hq (seen.resolve_left eq)
+    · simp only [frame_record,VF.Frame.record,VF.Tag.index,ne,false_or]
+      exact fun k h => ⟨.inr (inv.changed k h).1,(inv.changed k h).2⟩
+    · simp only [frame_record,VF.Frame.record,VF.Tag.index,ne,false_or]
+      exact inv.memory
   · obtain ⟨w,rfl,_⟩ := access
-    change (machine b).value s.samples (1,i) = some w at dataOK
-    rw [store_value ok _ i hi] at dataOK
-    obtain ⟨seen,rfl⟩ := inv.correct_store ok hi dataOK
+    obtain ⟨seen,value⟩ := inv.correct_store ok hi (dep _ bind)
+    change (function b).evalStore (writeId b.heads i) (frame s n).reads = some w at compute
+    obtain rfl := Option.some.inj (compute.symm.trans value)
     obtain ⟨y,eq,atIndex⟩ := inv.memory
-    have updated : (machine b).write s.obs.contents (1,i) (vf cs x i) =
-        some (update s.obs.contents Addr.ubX (some (buffer (update y i (vf cs x i))))) := by
-      simp [machine,write,eq,buffer,data,guard]
-    simp only [VF.record,updated,Option.getD_some]
-    refine ⟨⟨inv.coeff,fun a z h => ⟨.inr (inv.sampled a z h).1,(inv.sampled a z h).2⟩,
-      ?_,?_,update y i (vf cs x i),by simp [update],?_⟩,?_⟩
-    · intro a h; exact inv.present a (h.resolve_left (by simp))
-    · intro j h
-      rcases h with eq'|old
-      · have : j = i := by simpa using eq'
-        subst j; exact ⟨.inr seen,hi⟩
-      · exact ⟨.inr (inv.changed j old).1,(inv.changed j old).2⟩
-    · intro j
-      by_cases same : j = i
-      · subst j; simp [update]
-      · simpa [update,same] using atIndex j
-    · intro j ne; simp [update,ne]
+    have updated := commit_x ok hi eq (vf cs x i)
+    have same (k : Nat) : writeId b.heads k = writeId b.heads i ↔ k = i :=
+      ⟨fun e => by simpa [label_write ok.positive] using congrArg (label b.heads) e,
+       fun e => congrArg _ e⟩
+    refine ⟨⟨?_,?_,?_,?_,other⟩,?_⟩
+    · simp [VF.record,bind,updated,update,Addr.ubCS,Addr.ubX,inv.coeff]
+    · rw [frame_record]
+      intro p hp seen
+      exact inv.recorded p hp (seen.resolve_left (Ne.symm (write_ne_load ok.positive hp i)))
+    · simp only [frame_record,VF.Frame.record,VF.Tag.index,same]
+      intro k h
+      rcases h with rfl|old
+      · exact ⟨.inr seen,hi⟩
+      · exact ⟨.inr (inv.changed k old).1,(inv.changed k old).2⟩
+    · refine ⟨update y i (vf cs x i),by simp [VF.record,bind,updated,update],?_⟩
+      intro k
+      simp only [frame_record,VF.Frame.record,VF.Tag.index,same]
+      by_cases e : k = i
+      · subst k; simp [update]
+      · simpa [update,e] using atIndex k
+    · intro j ne; simp [VF.record,bind,updated,update,ne]
 
-theorem Consistent.finished (inv : Consistent b vf cs x s) (ok : Correct b vf)
-    (all : ∀ t ∈ (machine b).code.tags, s.seen t) :
+theorem Consistent.finished (inv : Consistent b vf cs x n s) (ok : Correct b vf)
+    (all : ∀ t ∈ (function b).code.tags, (frame s n).seen t.index) :
     s.obs.contents Addr.ubX = some (buffer (vf cs x)) := by
   obtain ⟨y,eq,atIndex⟩ := inv.memory
   have same : y = vf cs x := by
@@ -122,93 +188,90 @@ theorem Consistent.finished (inv : Consistent b vf cs x s) (ok : Correct b vf)
       exact (atIndex i).2 (fun w => bound (inv.changed i w).2)
   rw [eq,same]
 
-theorem Consistent.ready (inv : Consistent b vf cs x s) (ok : Correct b vf)
-    (loaded : ∀ a ∈ loads b.heads, s.seen (.load a)) (i : Nat) (hi : i < 8*b.heads) :
-    formula b s.samples i = some (vf cs x i) := by
-  let lo := 2 * (i / 2)
-  let c := 2 * (i / 2 / b.heads)
-  have row : i / 2 / b.heads < 4 := (Nat.div_lt_iff_lt_mul ok.positive).mpr (by omega)
-  have lx (j : Nat) (lt : j < 8*b.heads) : s.samples (1,j) = some (x j) :=
-    inv.present _ (loaded _ (by simp [loads,lt]))
-  have lc (j : Nat) (lt : j < 8) : s.samples (0,j) = some (cs j) :=
-    inv.present _ (loaded _ (by simp [loads,lt]))
-  have l := lx lo (by unfold lo; omega)
-  have h := lx (lo+1) (by unfold lo; omega)
-  have co := lc c (by unfold c; omega)
-  have si := lc (c+1) (by unfold c; omega)
-  unfold lo c at *
-  rw [ok.inside _ _ i hi]
-  simp only [formula,l,h,co,si]
-  split <;> rename_i par <;> apply congrArg some <;> funext lane <;>
-    simp [vectorResult,par] <;> rfl
-
--- 对任意已执行的子集，先补齐缺少的读取，再补齐写入。这只是一个延伸见证。
+-- 先补齐读取再补齐写入只是构造终止扩展的一种见证。
 variable (h : Hardware (Domain A))
 
 theorem complete_subset (ok : Correct b vf) (ts : List VF.Tag)
-    (subset : ∀ t ∈ ts, t ∈ (machine b).code.tags)
-    (enabled : ∀ (u : State A), Consistent b vf cs x u → (∀ t, s.seen t → u.seen t) →
-      ∀ t ∈ ts, ¬ u.seen t → ∃ v, VF.access (machine b) h u (.internal u.epoch t v) ∧
-        VF.data (machine b) h u (.internal u.epoch t v))
-    (inv : Consistent b vf cs x s) (head : VF.head (machine b) s.obs) :
+    (subset : ∀ t ∈ ts, t ∈ (function b).code.tags)
+    (enabled : ∀ (u : State A), Consistent b vf cs x n u →
+      (∀ j, (frame s n).seen j → (frame u n).seen j) →
+      ∀ t ∈ ts, ¬ (frame u n).seen t.index → ∃ v,
+        VF.access (machine b) h u (.internal (call n) t v) ∧
+        VF.dep (machine b) u (.internal (call n) t v) ∧
+        VF.compute (machine b) h u (.internal (call n) t v))
+    (inv : Consistent b vf cs x n s) (head : VF.head (machine b) s (call n)) :
     ∃ extra : Trace A, VF.Steps (machine b) h [0] s extra ∧ VF.project extra = [] ∧
       let u := VF.history (machine b) h [0] s extra
-      Consistent b vf cs x u ∧ (∀ t, s.seen t → u.seen t) ∧ (∀ t ∈ ts, u.seen t) ∧
+      Consistent b vf cs x n u ∧ (∀ j, (frame s n).seen j → (frame u n).seen j) ∧
+      (∀ t ∈ ts, (frame u n).seen t.index) ∧ u.origins = s.origins ∧
       VF.SameSync u.obs s.obs ∧ ∀ a, a ≠ Addr.ubX → u.obs.contents a = s.obs.contents a := by
   induction ts generalizing s with
-  | nil => exact ⟨[],trivial,rfl,inv,fun _ h => h,by simp,⟨rfl,rfl⟩,fun _ _ => rfl⟩
+  | nil => exact ⟨[],trivial,rfl,inv,fun _ h => h,by simp,rfl,⟨rfl,rfl⟩,fun _ _ => rfl⟩
   | cons t ts ih =>
     have sub := fun u (hu : u ∈ ts) => subset u (.tail t hu)
-    by_cases seen : s.seen t
-    · obtain ⟨extra,steps,pr,good,mono,done,sync,mem⟩ :=
+    by_cases seen : (frame s n).seen t.index
+    · obtain ⟨extra,steps,pr,good,mono,done,rest⟩ :=
         ih sub (fun u g m x hx => enabled u g m x (.tail t hx)) inv head
-      exact ⟨extra,steps,pr,good,mono,List.forall_mem_cons.mpr ⟨mono t seen,done⟩,sync,mem⟩
+      exact ⟨extra,steps,pr,good,mono,List.forall_mem_cons.mpr ⟨mono _ seen,done⟩,rest⟩
     obtain ⟨v,access,data⟩ := enabled s inv (fun _ a => a) t (.head _) seen
-    let e : Event A := .internal s.epoch t v
+    let e : Event A := .internal (call n) t v
     have step : VF.step (machine b) h [0] s e :=
-      ⟨⟨rfl,subset t (.head _),seen⟩,⟨head,by simp [VF.ordered,code_eq ok]⟩,access,data⟩
+      ⟨⟨function b,rfl,List.mem_of_getElem? head,unique ok,subset t (.head _),seen⟩,
+        ⟨head,fun f eq => by
+          obtain rfl := (resolve_iff.mp eq).2.2
+          simp [VF.ordered,code_eq ok,pattern]⟩,access,data⟩
     obtain ⟨good,mem⟩ := inv.advance ok step
-    have eq : VF.SameSync (VF.record (machine b) s t v).obs s.obs :=
-      VF.next_sync (machine b) h [0] s e
-    have guard : VF.head (machine b) (VF.record (machine b) s t v).obs := by
-      unfold VF.head; rw [eq.pending]; exact head
-    obtain ⟨extra,steps,pr,final,mono,done,sync,last⟩ :=
-      ih (s := VF.record (machine b) s t v) sub
-        (fun u g m x hx => enabled u g (fun k a => m k (.inr a)) x (.tail t hx)) good guard
-    exact ⟨e :: extra,⟨step,steps⟩,pr,final,fun k a => mono k (.inr a),
-      List.forall_mem_cons.mpr ⟨mono t (.inl rfl),done⟩,
+    let next := VF.record (machine b) s (call n) t v
+    have eq : VF.SameSync next.obs s.obs := VF.next_sync (machine b) h [0] s e
+    have grow (j) (a : (frame s n).seen j) : (frame next n).seen j := by
+      unfold next; rw [frame_record]; exact .inr a
+    obtain ⟨extra,steps,pr,final,mono,done,origins,sync,last⟩ :=
+      ih (s := next) sub (fun u g m x hx => enabled u g (fun k a => m k (grow k a)) x (.tail t hx)) good head
+    have now : (frame next n).seen t.index := by unfold next; rw [frame_record]; exact .inl rfl
+    exact ⟨e :: extra,⟨step,steps⟩,pr,final,fun k a => mono k (grow k a),
+      List.forall_mem_cons.mpr ⟨mono _ now,done⟩,origins,
       ⟨sync.pending.trans eq.pending,sync.token.trans eq.token⟩,
       fun a ha => (last a ha).trans (mem a ha)⟩
 
-theorem complete (ok : Correct b vf) (inv : Consistent b vf cs x s)
-    (head : VF.head (machine b) s.obs) :
+theorem complete (ok : Correct b vf) (inv : Consistent b vf cs x n s)
+    (head : VF.head (machine b) s (call n)) :
     ∃ extra : Trace A, VF.Steps (machine b) h [0] s extra ∧ VF.project extra = [] ∧
       let u := VF.history (machine b) h [0] s extra
-      (∀ t ∈ (machine b).code.tags, u.seen t) ∧ VF.SameSync u.obs s.obs ∧
+      (∀ t ∈ (function b).code.tags, (frame u n).seen t.index) ∧
+      u.origins = s.origins ∧ Only n u ∧ VF.SameSync u.obs s.obs ∧
       u.obs.contents = update s.obs.contents Addr.ubX (some (buffer (vf cs x))) := by
-  let reads := (loads b.heads).map VF.Tag.load
-  have sub : ∀ t ∈ reads, t ∈ (machine b).code.tags := by
+  let reads := (loads b.heads).map (fun p => VF.Tag.load p.1 p.2)
+  have sub : ∀ t ∈ reads, t ∈ (function b).code.tags := by
     intro t mem
     obtain ⟨a,ha,rfl⟩ := List.mem_map.mp mem
     exact (tag_iff ok _).mpr (.inl ⟨_,ha,rfl⟩)
-  have first := complete_subset (s := s) (cs := cs) (x := x) h ok reads sub
-  obtain ⟨left,lsteps,lpr,mid,_,loaded,lsync,lmem⟩ := first (by
+  have first := complete_subset (s := s) (n := n) (cs := cs) (x := x) h ok reads sub
+  obtain ⟨left,lsteps,lpr,mid,_,loaded,lorig,lsync,lmem⟩ := first (by
     intro u g _ t mem fresh
     obtain ⟨a,ha,rfl⟩ := List.mem_map.mp mem
-    exact ⟨some (original cs x a),⟨rfl,g.read_old ha fresh⟩,trivial⟩) inv head
+    exact ⟨some (original b.heads cs x a.1),⟨rfl,g.read_old ok ha fresh⟩,trivial,trivial⟩) inv head
   have second := complete_subset (s := VF.history (machine b) h [0] s left)
-    (cs := cs) (x := x) h ok (machine b).code.tags (fun _ a => a)
-  obtain ⟨right,rsteps,rpr,good,_,done,rsync,rmem⟩ := second (by
+    (n := n) (cs := cs) (x := x) h ok (function b).code.tags (fun _ a => a)
+  obtain ⟨right,rsteps,rpr,good,_,done,rorig,rsync,rmem⟩ := second (by
     intro u g mono t mem fresh
     have all := fun a (ha : a ∈ loads b.heads) => mono _ (loaded _ (List.mem_map.mpr ⟨a,ha,rfl⟩))
     rcases (tag_iff ok _).mp mem with ⟨a,ha,rfl⟩|⟨i,hi,rfl⟩
     · exact (fresh (all a ha)).elim
     obtain ⟨y,eq,_⟩ := g.memory
-    refine ⟨some (vf cs x i),⟨_,rfl,?_⟩,(store_value ok _ _ hi).trans (g.ready ok all _ hi)⟩
-    simp [machine,write,guard,eq,buffer,data]) mid (by unfold VF.head; rw [lsync.pending]; exact head)
+    have dep : ∀ j, (function b).code.depends j (writeId b.heads i) → (frame u n).seen j := by
+      intro j d
+      obtain ⟨p,hp,rfl⟩ := source_load ok hi d
+      exact all p hp
+    refine ⟨some (known (vf cs x i)),⟨_,rfl,?_⟩,?_,(g.correct_store ok hi dep).2⟩
+    · change ((function b).commit _ _ _ _).isSome = true
+      rw [commit_x ok hi eq]
+      rfl
+    · intro f matchBody
+      obtain rfl := (resolve_iff.mp matchBody).2.2
+      exact dep) mid (by unfold VF.head; rw [lorig]; exact head)
   refine ⟨left ++ right,(VF.steps_append ..).mpr ⟨lsteps,rsteps⟩,by simp [lpr,rpr],?_⟩
   simp only [VF.history,List.foldl_append]
-  refine ⟨done,⟨rsync.pending.trans lsync.pending,rsync.token.trans lsync.token⟩,?_⟩
+  refine ⟨done,rorig.trans lorig,good.others,⟨rsync.pending.trans lsync.pending,rsync.token.trans lsync.token⟩,?_⟩
   funext a
   by_cases eq : a = Addr.ubX
   · subst a

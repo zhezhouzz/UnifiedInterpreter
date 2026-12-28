@@ -8,21 +8,18 @@ abbrev Domain (A : Type) := D (Block A)
 abbrev Outer (A : Type) := CoreTrace.Event (Domain A)
 -- 外层 Option 表示事件或访问是否存在；内层 none 表示未初始化，不是某个固定数。
 abbrev Payload (A : Type) := Lanes (Option A)
-abbrev State (A : Type) := VF.State (Domain A) (Lanes A)
-abbrev Event (A : Type) := VF.Event (Domain A) (Lanes A)
+abbrev State (A : Type) := VF.State (Domain A) (Payload A)
+abbrev Event (A : Type) := VF.Event (Domain A) (Payload A)
 abbrev Trace (A : Type) := List (Event A)
 abbrev Traces (shape : Shape) (A : Type) := Fin shape.grid → Trace A
 
 variable {A : Type}
 
-def scan (arith : Arithmetic A) (heads : Nat) :=
-  AVE.effects (VectorCall.lanes arith) (VectorCall.layout heads)
-
 structure Body (A : Type) where
   arith : Arithmetic A
   heads : Nat
   ops : List AVE.Instruction
-  decoded : (scan arith heads ops (fun _ => none)).isSome = true
+  decoded : (AVE.dependencies (VectorCall.layout heads) ops).isSome = true
 
 def known (v : Lanes A) : Payload A := fun i => some (v i)
 
@@ -58,6 +55,10 @@ def cellValues (cell : Cell (Domain A)) (i : Nat) : Option (Payload A) := do
   let f ← parts cell
   return fun l => (f i l).map (fun tile => tile i l)
 
+def read (h : Nat) (mem : Memory (Domain A)) (a : VF.Address) : Option (Payload A) := do
+  let (bank,i) ← slot h (ubSpan h a false)
+  cellValues (← mem bank) i
+
 -- 完整覆盖已知向量时保持紧凑表示。其余情况只更新启用的 lane，包括首次写入。
 def replace (cell : Cell (Domain A)) (i n : Nat) (v : Payload A) : Option (Cell (Domain A)) := do
   if let buffer x := cell then
@@ -68,36 +69,40 @@ def replace (cell : Cell (Domain A)) (i n : Nat) (v : Payload A) : Option (Cell 
   return data (.pieces (fun k l =>
     if k = i ∧ l.val < n then (v l).map (fun a _ _ => a) else old k l))
 
-def read (mem : Memory (Domain A)) (a : VF.Address) : Option (Lanes A) := do
-  let bank ← match a.1 with
-    | 0 => some Addr.ubCS
-    | 1 => some Addr.ubX
-    | _ => none
-  let some (buffer values) := mem bank | none
-  return values a.2
+def write (h : Nat) (mem : Memory (Domain A)) (limit : Option Nat) (a : VF.Address)
+    (v : Payload A) : Option (Memory (Domain A)) := do
+  let n := limit.getD 64
+  if n = 0 then return mem
+  let (bank,i) ← slot h (ubSpan h a true n)
+  let cell ← replace (← mem bank) i n v
+  return update mem bank (some cell)
 
-def write (mem : Memory (Domain A)) (a : VF.Address) (v : Lanes A) : Option (Memory (Domain A)) := do
-  guard (a.1 == 1)
-  let some (buffer values) := mem Addr.ubX | none
-  return update mem Addr.ubX (some (buffer (update values a.2 v)))
+def function (b : Body A) : VF.Function (Domain A) (Payload A) where
+  code := (AVE.dependencies (VectorCall.layout b.heads) b.ops).get b.decoded
+  read := read b.heads
+  write := write b.heads
+  stores := AVE.storeFunctions (tracked b.arith) (VectorCall.layout b.heads) b.ops (some restrict)
 
-def machine (b : Body A) : VF.Machine (Domain A) (Lanes A) where
-  stream := 0
-  pipe := Pipe.vec
-  item := vec
-  operation := ⟨_,_,_,_,rfl⟩
-  code := ((scan b.arith b.heads b.ops (fun _ => none)).get b.decoded).code
-  read := read
-  write := write
-  value samples addr := do
-    let effects ← scan b.arith b.heads b.ops samples
-    let value ← effects.stores.lookup addr
-    value
+def machine (b : Body A) : VF.Machine (Domain A) (Payload A) where
+  pipe _ := Pipe.vec
+  resolve
+    | 0, Op.rotate, [], [Addr.ubCS,Addr.ubX], [Addr.ubX] => some (function b)
+    | _, _, _, _, _ => none
+
+def call (n : Nat) : VF.Call (Domain A) := ⟨⟨0,n⟩,vec⟩
+
+theorem resolve_iff {b : Body A} {u i f} :
+    VF.body (machine b) u i = some f ↔ u = 0 ∧ i = vec ∧ f = function b := by
+  cases i with
+  | operation op args r w =>
+    simp only [VF.body,machine,vec,Item.operation.injEq]
+    split <;> simp_all [Op.rotate,Addr.ubCS,Addr.ubX] <;> grind
+  | _ => simp [VF.body,vec]
 
 def runtime (A : Type) (perSeq : Nat) := hardware (Tile := Block A) (dma perSeq)
 
 def execution (b : Body A) (shape : Shape) (X CS : Nat → A)
-    (program : Fin shape.grid → Program (Domain A)) : VF.GridExecution (Domain A) (Lanes A) shape.grid where
+    (program : Fin shape.grid → Program (Domain A)) : VF.GridExecution (Domain A) (Payload A) shape.grid where
   machine := machine b
   hw := runtime A shape.perSeq
   alloc := alloc
@@ -147,6 +152,10 @@ theorem label_write {h : Nat} (pos : 0 < h) (i : Nat) : label h (writeId h i) = 
   · omega
   · exact Prod.ext (by dsimp; split <;> omega) (by dsimp; omega)
 
+def loads (h : Nat) : List (Nat × VF.Address) :=
+  (List.range 8).map (fun i => (csId h i,0,i*64)) ++
+    (List.range (8*h)).map (fun i => (xId h i,1,i*64))
+
 def writesFor {V : Type} (h : Nat) (f : Nat → V) :=
   (List.range (8*h)).map (fun i => (writeId h i, f i))
 
@@ -157,6 +166,12 @@ def sources (h i : Nat) :=
     [xId h (lo+1),csId h (c+1),xId h lo,csId h c]
   else
     [xId h (lo+1),csId h c,xId h lo,csId h (c+1)]
+
+def pattern (h : Nat) : VF.Code :=
+  ⟨loads h, writesFor h (fun i => ((1,i*64),sources h i)), [], [], []⟩
+
+def matchesCode :=
+  AVE.dependencies (VectorCall.layout b.heads) b.ops = some (pattern b.heads)
 
 -- 仅在证明中展开一对输出的四个 SSA 来源。核对的是部分读记录上的函数。
 def rowFunction (i : Nat) : VF.StoreFn (Payload A) :=
@@ -170,67 +185,70 @@ def rowFunction (i : Nat) : VF.StoreFn (Payload A) :=
   if i % 2 == 0 then ops.add (ops.mul y (ops.neg s)) (ops.mul x c)
   else ops.add (ops.mul y c) (ops.mul x s)
 
-def loads (heads : Nat) : List VF.Address :=
-  (List.range 8).map (0, ·) ++ (List.range (8 * heads)).map (1, ·)
-
-def tags (heads : Nat) : List VF.Tag :=
-  (loads heads).map VF.Tag.load ++ (List.range (8 * heads)).map (fun i => .store (1,i))
-
-def formula (samples : VF.Samples (Lanes A)) (i : Nat) : Option (Lanes A) :=
-  let a := VectorCall.lanes b.arith
-  let lo := 2 * (i / 2)
-  let c := 2 * (i / 2 / b.heads)
-  let mul := AVE.binary a.mul
-  let add := AVE.binary a.add
-  if i % 2 == 0 then
-    add (mul (samples (1,lo+1)) ((samples (0,c+1)).map a.neg))
-        (mul (samples (1,lo)) (samples (0,c)))
-  else
-    add (mul (samples (1,lo+1)) (samples (0,c)))
-        (mul (samples (1,lo)) (samples (0,c+1)))
-
-def pattern (samples : VF.Samples (Lanes A)) : AVE.Effects (Lanes A) :=
-  ⟨loads b.heads, (List.range (8*b.heads)).map (fun i => ((1,i),formula b samples i)), []⟩
-
-def matchesCode := ∀ samples, scan b.arith b.heads b.ops samples = some (pattern b samples)
+def matchesValues :=
+  AVE.storeFunctions (tracked b.arith) (VectorCall.layout b.heads) b.ops (some restrict) =
+    some (writesFor b.heads (rowFunction b))
 
 structure Correct (vf : Block A → Block A → Block A) : Prop where
   code : matchesCode b
+  values : matchesValues b
   positive : 0 < b.heads
   inside : ∀ cs x i, i < 8*b.heads → vf cs x i = vectorResult b.arith b.heads cs x i
   outside : ∀ cs x i, 8*b.heads ≤ i → vf cs x i = x i
 
 variable {b} {vf : Block A → Block A → Block A}
 
-theorem code_eq (ok : Correct b vf) :
-    (machine b).code = ⟨tags b.heads, []⟩ := by
-  simp [machine, ok.code _, pattern, AVE.Effects.code, tags, Function.comp_def]
+theorem code_eq (ok : Correct b vf) : (function b).code = pattern b.heads :=
+  Option.some.inj ((Option.some_get b.decoded).trans ok.code)
 
-theorem unique (ok : Correct b vf) : (machine b).code.tags.Nodup := by
-  rw [code_eq ok]
-  simp [VF.Code.tags,tags,loads,List.nodup_append,Function.comp_def]
-  refine ⟨?_,⟨?_,?_⟩,by grind⟩
-  all_goals simp [List.Nodup, List.pairwise_map]; exact List.nodup_range
+theorem unique (ok : Correct b vf) : (function b).code.distinct := by
+  have pull (xs : List Nat) (nd : (xs.map (label b.heads)).Nodup) : xs.Nodup := by
+    induction xs with
+    | nil => simp
+    | cons x l ih =>
+      simp only [List.map_cons,List.nodup_cons] at nd
+      exact List.nodup_cons.mpr ⟨fun m => nd.1 (List.mem_map.mpr ⟨_,m,rfl⟩),ih nd.2⟩
+  rw [VF.Code.distinct,code_eq ok]
+  apply pull
+  simp [VF.Code.tags,VF.Tag.index,pattern,writesFor,loads,List.nodup_append,Function.comp_def,
+    label_x ok.positive,label_write ok.positive]
+  simp [List.Nodup,List.pairwise_map]
+  exact ⟨List.nodup_range,List.nodup_range,by grind⟩
 
 theorem tag_iff (ok : Correct b vf) (t : VF.Tag) :
-    t ∈ (machine b).code.tags ↔ (∃ a ∈ loads b.heads, t = .load a) ∨
-      ∃ i < 8*b.heads, t = .store (1,i) := by
-  simp only [code_eq ok,VF.Code.tags,tags,List.map_nil,List.append_nil,List.mem_append,
-    List.mem_map,List.mem_range,eq_comm]
+    t ∈ (function b).code.tags ↔ (∃ p ∈ loads b.heads, t = .load p.1 p.2) ∨
+      ∃ i < 8*b.heads, t = .store (writeId b.heads i) (1,i*64) := by
+  simp [code_eq ok,VF.Code.tags,pattern,writesFor,Function.comp_def,eq_comm]
 
-theorem store_value (ok : Correct b vf) (samples : VF.Samples (Lanes A)) (i : Nat)
-    (bound : i < 8*b.heads) :
-    (machine b).value samples (1,i) = formula b samples i := by
+theorem lookup_writes {V : Type} (f : Nat → V) {h i : Nat} (pos : 0 < h) (bound : i < 8*h) :
+    (writesFor h f).lookup (writeId h i) = some (f i) := by
   have lookup (xs : List Nat) (mem : i ∈ xs) :
-      (xs.map (fun j => ((1,j),formula b samples j))).lookup (1,i) = some (formula b samples i) := by
+      (xs.map (fun j => (writeId h j,f j))).lookup (writeId h i) = some (f i) := by
     induction xs with
     | nil => contradiction
     | cons j xs ih =>
-      by_cases eq : i = j
-      · subst j; simp
-      · have ne : ((1,i) == ((1,j) : VF.Address)) = false := by simp [eq]
-        simp only [List.map_cons,List.lookup,ne]
-        exact ih ((List.mem_cons.mp mem).resolve_left eq)
-  simp [machine, ok.code _, pattern, lookup _ (List.mem_range.mpr bound)]
+      by_cases eq : writeId h i = writeId h j
+      · have same : i = j := by simpa [label_write pos] using congrArg (label h) eq
+        subst j; simp
+      · simp only [List.map_cons,List.lookup,beq_eq_false_iff_ne.mpr eq]
+        exact ih ((List.mem_cons.mp mem).resolve_left (fun e => eq (e ▸ rfl)))
+  exact lookup _ (List.mem_range.mpr bound)
+
+theorem dependency_iff (ok : Correct b vf) {i : Nat} (bound : i < 8*b.heads) (a : Nat) :
+    (function b).code.depends a (writeId b.heads i) ↔
+      let lo := 2 * (i / 2)
+      let c := 2 * (i / 2 / b.heads)
+      a = xId b.heads lo ∨ a = xId b.heads (lo+1) ∨
+      a = csId b.heads c ∨ a = csId b.heads (c+1) := by
+  simp only [VF.Code.depends,code_eq ok,pattern,lookup_writes _ ok.positive bound,
+    Option.some.injEq,Prod.mk.injEq,sources]
+  split <;> simp <;> grind
+
+theorem store_value (ok : Correct b vf) (reads : VF.Reads (Payload A)) {i : Nat}
+    (bound : i < 8*b.heads) :
+    (function b).evalStore (writeId b.heads i) reads =
+      rowFunction b i (fun j => if j ∈ sources b.heads i then reads j else none) := by
+  have values : (function b).stores = some (writesFor b.heads (rowFunction b)) := ok.values
+  simp [VF.Function.evalStore,code_eq ok,values,pattern,lookup_writes _ ok.positive bound]
 
 end RoPE.Fine

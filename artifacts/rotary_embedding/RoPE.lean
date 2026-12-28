@@ -104,11 +104,13 @@ theorem vector_unique {final} (actual : vector (input cs) (input x) = some final
     observe final = (some (result x cs),(List.range 8).map (1,·)) := by
   simpa only [actual,Option.map_some,Option.some.injEq] using vector_code x cs
 
-theorem event_code : Fine.matchesCode body := by intro samples; checkReduction
+theorem event_code : Fine.matchesCode body := by unfold Fine.matchesCode; checkReduction
+
+theorem event_values : Fine.matchesValues body := by unfold Fine.matchesValues; checkReduction
 
 theorem refines : Fine.Correct body vf := by
   have computation : Compiled.computes rational 1 program.2 := by intro c y; checkReduction
-  exact ⟨event_code,by decide +kernel,Compiled.values _ _ (vector_success rational) computation,
+  exact ⟨event_code,event_values,by decide +kernel,Compiled.values _ _ (vector_success rational) computation,
     fun c y => (VectorCall.run_returns _ _ _ (vector_success rational) c y).2⟩
 
 def summary : Pipeline.Inputs (Block Rat) := ⟨fun _ => x,fun _ => cs,vf,1⟩
@@ -151,7 +153,7 @@ theorem complete_execution :
     ∃ t, VF.program_semantics machine hw params kernel env (image x cs) t ∧
       Legal x cs alloc t ∧ Finished x cs alloc t := by
   have start : Legal x cs alloc [] :=
-    (VF.legal_iff ..).mpr ⟨⟨fun _ _ => ⟨_,rfl⟩,by simp [VF.project]⟩,Fine.unique refines,trivial⟩
+    (VF.legal_iff ..).mpr ⟨⟨fun _ _ => ⟨_,rfl⟩,by simp [VF.project]⟩,trivial⟩
   obtain ⟨u,legal,term⟩ := can_finish x cs start
   exact ⟨u,⟨typed_kernel,fun _ _ _ => rfl,alloc,legal⟩,legal,term⟩
 
@@ -201,17 +203,17 @@ private theorem memory_law_eq (o : Observations D) (e : Event D) :
     memory_law hw o e ↔ access_law hw o e ∧ data_law hw o e := Iff.rfl
 
 theorem load_legal (reverse : Bool) : Legal x cs alloc (loadPrefix x cs reverse) := by
-  refine (VF.legal_iff ..).mpr ⟨⟨?_,?_⟩,Fine.unique refines,?_⟩
+  refine (VF.legal_iff ..).mpr ⟨⟨?_,?_⟩,?_⟩
   · intro sc mem
     obtain rfl := List.mem_singleton.mp mem
     exact ⟨acts.drop 5,by cases reverse <;> rfl⟩
   · cases reverse <;> simp [loadPrefix,kernel,owner,VF.project]
   · cases reverse <;> simp only [loadPrefix,Bool.false_eq_true,if_false,if_true,
       List.cons_append,List.nil_append,List.map_cons,List.map_nil,VF.Steps,VF.throughout,VF.step,
-      VF.control,VF.sync,VF.access,VF.data,VF.retiring,Pipeline.loadX,Pipeline.loadCS,
+      VF.control,VF.sync,VF.access,VF.dep,VF.compute,VF.retiring,VF.body,Pipeline.loadX,Pipeline.loadCS,
       Pipeline.put,Pipeline.take,Pipe.mte2,Pipe.mte3,Pipe.vec,machine,Fine.machine,
-      beq_self_eq_true, Bool.true_and, Nat.reduceBEq, Bool.false_eq_true,false_implies,
-      true_implies,← memory_law_eq,← Completion.effect_iff dmaEngine]
+      Bool.false_and, Nat.reduceBEq, Bool.false_eq_true,false_implies,
+      true_implies, true_and,← memory_law_eq,← Completion.effect_iff dmaEngine]
     all_goals repeat' first
       | apply And.intro
       | exact True.intro
@@ -270,6 +272,7 @@ end Values
 #print axioms vector_code
 #print axioms vector_correct
 #print axioms event_code
+#print axioms event_values
 #print axioms witnesses
 #print axioms memory_safe
 #print axioms race_free

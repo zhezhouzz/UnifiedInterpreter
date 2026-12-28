@@ -53,39 +53,59 @@ theorem front_sync (d : Inputs (Block A)) (ready : front o) :
     Sync d o (.done 0 Pipe.vec 0 vec []) := ⟨⟨ready,rfl⟩,rfl⟩
 
 inductive Sim (b : Body A) (d : Inputs (Block A)) (o : Obs (Block A)) : State A → Prop where
-  | idle (id : Nat) : Sim b d o { obs := o, epoch := id }
-  | running {u : State A} (cs x : Block A)
-      (head : front o) (sync : VF.SameSync u.obs o)
+  | idle (q : Origins (Domain A)) (erases : q.Erases o) : Sim b d o { obs := o, origins := q }
+  | running {u : State A} {n : Nat} (cs x : Block A)
+      (head : VF.head (machine b) u (call n)) (sync : VF.SameSync u.obs o)
+      (erases : u.origins.Erases o)
       (hc : o.contents Addr.ubCS = some (buffer cs))
       (hx : o.contents Addr.ubX = some (buffer x))
-      (inv : Consistent b d.vf cs x u)
+      (inv : Consistent b d.vf cs x n u)
       (rest : ∀ a, a ≠ Addr.ubX → u.obs.contents a = o.contents a) : Sim b d o u
+
+theorem Sim.erases (sim : Sim b d o s) : s.origins.Erases o := by
+  cases sim with
+  | idle _ eq | running _ _ _ _ eq => exact eq
+
+theorem front_of_head {n : Nat} (erases : s.origins.Erases o)
+    (head : VF.head (machine b) s (call n)) : front o := by
+  change (s.origins.pending 0 Pipe.vec)[0]? = some (n,vec) at head
+  unfold front
+  rw [← erases 0 Pipe.vec,List.getElem?_map,head]
+  rfl
 
 theorem Sim.sync (sim : Sim b d o s) : VF.SameSync s.obs o := by
   cases sim with
   | idle => exact ⟨rfl,rfl⟩
   | running _ _ _ eq => exact eq
 
-theorem Sim.inputs (sim : Sim b d o s) (cert : Cert d o xs goal) (ready : front o) :
+theorem Sim.inputs (sim : Sim b d o s) (cert : Cert d o xs goal) {n : Nat}
+    (ready : VF.head (machine b) s (call n)) :
     ∃ cs x, o.contents Addr.ubCS = some (buffer cs) ∧ o.contents Addr.ubX = some (buffer x) ∧
-      Consistent b d.vf cs x s ∧ ∀ a, a ≠ Addr.ubX → s.obs.contents a = o.contents a := by
+      Consistent b d.vf cs x n s ∧ ∀ a, a ≠ Addr.ubX → s.obs.contents a = o.contents a := by
+  have queue := front_of_head sim.erases ready
   cases sim with
   | idle =>
-    obtain ⟨cs,x,hc,hx⟩ := (isolate cert (front_sync d ready)).2.2.1
+    obtain ⟨cs,x,hc,hx⟩ := (isolate cert (front_sync d queue)).2.2.1
     exact ⟨cs,x,hc,hx,.initial hc hx,fun _ _ => rfl⟩
-  | running cs x _ _ hc hx inv rest => exact ⟨cs,x,hc,hx,inv,rest⟩
+  | @running u k cs x first _ _ hc hx inv rest =>
+    have eq : k = n := congrArg Prod.fst (Option.some.inj (first.symm.trans ready))
+    subst k
+    exact ⟨cs,x,hc,hx,inv,rest⟩
 
 abbrev fineHW (d : Inputs (Block A)) := runtime A d.perSeq
 
 theorem Sim.internal (sim : Sim b d o s) (cert : Cert d o xs goal) (ok : Correct b d.vf)
-    {id t v} (step : VF.step (machine b) (fineHW d) [0] s (.internal id t v)) :
-    Sim b d o (VF.record (machine b) s t v) := by
-  have ready : front o := by unfold front; rw [← sim.sync.pending]; exact step.2.1.1
+    {c t v} (step : VF.step (machine b) (fineHW d) [0] s (.internal c t v)) :
+    Sim b d o (VF.record (machine b) s c t v) := by
+  obtain ⟨⟨stream,n⟩,item⟩ := c
+  obtain ⟨_,bound,_⟩ := step.1
+  obtain ⟨rfl,rfl,_⟩ := resolve_iff.mp bound
+  have ready : VF.head (machine b) s (call n) := step.2.1.1
   obtain ⟨cs,x,hc,hx,inv,rest⟩ := sim.inputs cert ready
   obtain ⟨next,unchanged⟩ := inv.advance ok step
-  have eq := VF.next_sync (machine b) (fineHW d) [0] s (.internal id t v)
+  have eq := VF.next_sync (machine b) (fineHW d) [0] s (.internal (call n) t v)
   exact .running cs x ready ⟨eq.pending.trans sim.sync.pending,eq.token.trans sim.sync.token⟩
-    hc hx next (fun a ne => (unchanged a ne).trans (rest a ne))
+    sim.erases hc hx next (fun a ne => (unchanged a ne).trans (rest a ne))
 
 theorem Sim.safe (sim : Sim b d o s) (cert : Cert d o xs goal) :
     initialized_reads s.obs ∧ ¬ race s.obs := by
@@ -96,7 +116,7 @@ theorem Sim.safe (sim : Sim b d o s) (cert : Cert d o xs goal) :
   obtain ⟨z,eq⟩ := init u p j r w (by simpa only [opened_access,pending] using acc) a mem
   cases sim with
   | idle => exact ⟨z,eq⟩
-  | running cs x head sync hc hx inv rest =>
+  | running cs x head sync _ hc hx inv rest =>
     by_cases same : a = Addr.ubX
     · subst a
       obtain ⟨y,hy,_⟩ := inv.memory
@@ -106,7 +126,9 @@ theorem Sim.safe (sim : Sim b d o s) (cert : Cert d o xs goal) :
 theorem Sim.end_eq (sim : Sim b d o s) (empty : drained o) : s.obs = o := by
   cases sim with
   | idle => rfl
-  | running _ _ head => simp [front,empty 0 Pipe.vec] at head
+  | running _ _ head _ erases =>
+    have stuck := front_of_head erases head
+    simp [front,empty 0 Pipe.vec] at stuck
 
 
 abbrev issue (a : Action (Domain A)) : Outer A := .issued 0 a
@@ -128,21 +150,23 @@ theorem issue_step (sim : Sim b d o s) {a} (ok : simple (hw d) 0 a = true) :
   refine ⟨?_,?_,?_⟩
   · cases a <;> simp [simple] at ok <;> exact ⟨trivial,rfl,trivial,trivial⟩
   · cases a <;> simp [simple] at ok <;>
-      exact ⟨by intro h; contradiction,⟨trivial,rfl⟩,fun _ => trivial,fun _ => trivial⟩
-  · change Sim b d _ { s with obs := after (fineHW d) [0] s.obs (issue a) }
+      exact ⟨by intro h; contradiction,⟨trivial,rfl⟩,fun _ => trivial,trivial,fun _ => trivial⟩
+  · have origins : (move b d s (.outer (issue a))).origins.Erases (advance d o (issue a)) := by
+      rw [← same]
+      exact Origins.erases_advance _ (fineHW d) sim.erases [0] (issue a)
+    change Sim b d _ { s with
+      obs := after (fineHW d) [0] s.obs (issue a)
+      origins := s.origins.advance (fineHW d) (issue a) }
     rw [same]
     cases sim with
-    | idle => exact .idle _
-    | running cs x head eq hc hx inv rest =>
-      have keep : front (advance d o (issue a)) := by
-        unfold front
-        have found := (extend_queue (h := hw d) (s := 0) (xs := [a]) (o := o)
-          (u := 0) (p := 0) head rfl).1
-        rw [fill_cons ok,fill_nil] at found
-        exact found
-      refine .running cs x keep (VF.after_sync (hw d) [0] eq (issue a)) (by rw [quiet]; exact hc)
-        (by rw [quiet]; exact hx) ?_ ?_
-      · refine ⟨by simp only [quiet]; exact inv.coeff,inv.sampled,inv.present,inv.changed,?_⟩
+    | idle => exact .idle _ origins
+    | @running u n cs x head eq _ hc hx inv rest =>
+      refine .running (n := n) cs x ?_ (VF.after_sync (hw d) [0] eq (issue a)) origins
+        (by rw [quiet]; exact hc) (by rw [quiet]; exact hx) ?_ ?_
+      · change (s.origins.pending 0 Pipe.vec)[0]? = some (n,vec) at head
+        change (s.origins.pending 0 Pipe.vec ++ _)[0]? = some (n,vec)
+        rw [List.getElem?_append_left (List.getElem?_eq_some_iff.mp head).1,head]
+      · refine ⟨by simp only [quiet]; exact inv.coeff,inv.recorded,inv.changed,?_,inv.others⟩
         simp only [quiet]; exact inv.memory
       · simp only [quiet]; exact rest
 
@@ -156,17 +180,19 @@ theorem sync_done (sim : Sim b d o s) :
 
 theorem idle_of_other (sim : Sim b d o s) (cert : Cert d o xs goal)
     (syn : Sync d o (done p j i delta)) (other : VF.retiring (machine b) (done p j i delta) = false) :
-    ∃ id, s = { obs := o, epoch := id } := by
+    ∃ q : Origins (Domain A), q.Erases o ∧ s = { obs := o, origins := q } := by
   cases sim with
-  | idle id => exact ⟨id,rfl⟩
-  | running cs x head =>
-    obtain ⟨rfl,rfl⟩ := (isolate cert (front_sync d head)).2.2.2 _ _ _ _ syn
-    have eq := Option.some.inj (syn.1.1.symm.trans head)
+  | idle q erases => exact ⟨q,erases,rfl⟩
+  | running cs x head _ erases =>
+    have ready := front_of_head erases head
+    obtain ⟨rfl,rfl⟩ := (isolate cert (front_sync d ready)).2.2.2 _ _ _ _ syn
+    have eq := Option.some.inj (syn.1.1.symm.trans ready)
     subst i; contradiction
 
 theorem ordinary (cert : Cert d o xs goal) (syn : Sync d o (done p j i delta))
-    (other : VF.retiring (machine b) (done p j i delta) = false) (id : Nat) :
-    let u : State A := { obs := o, epoch := id }
+    (other : VF.retiring (machine b) (done p j i delta) = false)
+    (q : Origins (Domain A)) (erases : q.Erases o) :
+    let u : State A := { obs := o, origins := q }
     (legalStep b d u (.outer (done p j i delta)) ↔ allowed (hw d) [0] o (done p j i delta)) ∧
     Sim b d (advance d o (done p j i delta)) (move b d u (.outer (done p j i delta))) := by
   have mem : memory_law (fineHW d) o (done p j i delta) ↔ memory_law (hw d) o (done p j i delta) := by
@@ -178,7 +204,10 @@ theorem ordinary (cert : Cert d o xs goal) (syn : Sync d o (done p j i delta))
       have proof : audit d (fill (hw d) 0 o xs) = true := cert.audit busy
       have atV := List.all_eq_true.mp proof _ m
       cases p with
-      | zero => contradiction
+      | zero =>
+        obtain ⟨_,eq,_⟩ := isolate cert syn
+        obtain ⟨rfl,rfl,rfl,rfl⟩ := Item.operation.inj eq
+        contradiction
       | succ p =>
         change (op != Op.rotate) = true at atV
         have ne : op ≠ Op.rotate := by simpa using atV
@@ -190,13 +219,15 @@ theorem ordinary (cert : Cert d o xs goal) (syn : Sync d o (done p j i delta))
     cases i <;> rfl
   dsimp only
   constructor
-  · have laws := (sync_done (i := i) (Sim.idle (b := b) (d := d) (o := o) id)).mpr syn
+  · have laws := (sync_done (i := i) (Sim.idle (b := b) (d := d) (o := o) q erases)).mpr syn
     constructor
-    · exact fun a => ⟨syn.1,syn.2,mem.mp ⟨a.2.2.1 other,a.2.2.2 other⟩⟩
+    · exact fun a => ⟨syn.1,syn.2,mem.mp ⟨a.2.2.1 other,a.2.2.2.2 other⟩⟩
     · exact fun a => ⟨fun t => by rw [other] at t; contradiction,laws,
-        fun _ => (mem.mpr a.2.2).1,fun _ => (mem.mpr a.2.2).2⟩
+        fun _ => (mem.mpr a.2.2).1,trivial,fun _ => (mem.mpr a.2.2).2⟩
   · simp only [move,VF.next,other,eq,Bool.false_eq_true,if_false]
-    exact .idle _
+    apply Sim.idle
+    rw [← eq]
+    exact Origins.erases_advance _ _ erases _ _
 
 def patch (y : Block A) : Patch (Domain A) := [(Addr.ubX,buffer y)]
 
@@ -208,6 +239,8 @@ theorem rotate_allowed {cs x : Block A} (head : front o)
     Addr.ubX,Addr.ubCS,Op.rotate]
 
 theorem retire_eq {y : Block A} (eq : VF.SameSync s.obs o)
+    (erases : s.origins.Erases o) {n : Nat} (ready : VF.head (machine b) s (call n))
+    (others : Only n s)
     (mem : s.obs.contents = update o.contents Addr.ubX (some (buffer y))) :
     Sim b d (advance d o (done Pipe.vec 0 vec (patch y)))
       (move b d s (.outer (done Pipe.vec 0 vec []))) := by
@@ -217,10 +250,20 @@ theorem retire_eq {y : Block A} (eq : VF.SameSync s.obs o)
     · simp only [advance,done,after,eq.pending]
     · exact eq.token
     · exact mem
-  change Sim b d _ { obs := after (fineHW d) [0] s.obs (done Pipe.vec 0 vec []), epoch := s.epoch+1 }
-  rw [same]
-  exact .idle _
-
+  have key : s.origins.identify (done Pipe.vec 0 vec []) = some (.done ⟨0,n⟩ Pipe.vec) := by
+    change (s.origins.pending 0 Pipe.vec)[0]? = some (n,vec) at ready
+    simp [Origins.identify,ready]
+  have cleared : (fun id : IssueId => if id = ⟨0,n⟩ then ({} : VF.Frame (Payload A))
+      else s.frames id) = fun _ => {} := by
+    funext id
+    split
+    · rfl
+    · exact others id (by assumption)
+  have ret : VF.retiring (machine b) (done Pipe.vec 0 vec []) = true := rfl
+  simp only [move,VF.next,ret,if_true,key,cleared,same]
+  apply Sim.idle
+  intro u p
+  exact Origins.erases_advance _ (fineHW d) erases [0] (done Pipe.vec 0 vec []) u p
 
 theorem forward_done (sim : Sim b d o s) (cert : Cert d o xs goal) (ok : Correct b d.vf)
     (step : legalStep b d s (.outer (done p j i delta))) :
@@ -229,15 +272,17 @@ theorem forward_done (sim : Sim b d o s) (cert : Cert d o xs goal) (ok : Correct
   have syn := (sync_done sim).mp step.2.1
   cases ret : VF.retiring (machine b) (done p j i delta) with
   | false =>
-    obtain ⟨id,rfl⟩ := idle_of_other sim cert syn ret
-    have result := ordinary cert syn ret id
+    obtain ⟨q,erases,rfl⟩ := idle_of_other sim cert syn ret
+    have result := ordinary cert syn ret q erases
     exact ⟨delta,result.1.mp step,result.2⟩
   | true =>
-    obtain ⟨eq,all⟩ := step.1 ret
+    obtain ⟨⟨⟨u,n⟩,item⟩,f,eq,ready,res,_,all⟩ := step.1 ret
+    change VF.body (machine b) u item = some f at res
+    obtain ⟨rfl,rfl,rfl⟩ := resolve_iff.mp res
     obtain ⟨_,rfl,rfl,rfl,rfl⟩ := CoreTrace.Event.done.inj eq
-    have head : front o := syn.1.1
-    obtain ⟨cs,x,hc,hx,inv,rest⟩ := sim.inputs cert head
-    refine ⟨_,rotate_allowed head hc hx,retire_eq sim.sync ?_⟩
+    have head := front_of_head (n := n) sim.erases ready
+    obtain ⟨cs,x,hc,hx,inv,rest⟩ := sim.inputs cert (n := n) ready
+    refine ⟨_,rotate_allowed head hc hx,retire_eq sim.sync sim.erases (n := n) ready inv.others ?_⟩
     funext k
     by_cases hk : k = Addr.ubX
     · subst k; exact (inv.finished ok all).trans (by simp [update])
@@ -253,38 +298,44 @@ theorem backward_done (sim : Sim b d o s) (cert : Cert d o xs goal) (ok : Correc
   have syn : Sync d o (done p j i delta) := ⟨step.1,step.2.1⟩
   cases ret : VF.retiring (machine b) (done p j i delta) with
   | false =>
-    obtain ⟨id,rfl⟩ := idle_of_other sim cert syn ret
-    have result := ordinary cert syn ret id
+    obtain ⟨q,erases,rfl⟩ := idle_of_other sim cert syn ret
+    have result := ordinary cert syn ret q erases
     exact ⟨[.outer (done p j i delta)],⟨result.1.mpr step,trivial⟩,rfl,
       by simp [VF.project,done,owner],result.2⟩
   | true =>
+    have hp : p = Pipe.vec := by
+      simp only [VF.retiring,Bool.and_eq_true,beq_iff_eq] at ret
+      exact ret.1
+    subst p
     cases i <;> try contradiction
     case operation op args r w =>
-      have hp : p = Pipe.vec := by simpa [VF.retiring,done,machine] using ret
-      subst p
       obtain ⟨rfl,eq,_⟩ := isolate cert syn
       obtain ⟨rfl,rfl,rfl,rfl⟩ := Item.operation.inj eq
       have head : front o := syn.1.1
-      obtain ⟨cs,x,hc,hx,inv,rest⟩ := sim.inputs cert head
+      obtain ⟨n,get⟩ := sim.erases.find head
+      have ready : VF.head (machine b) s (call n) := get
+      obtain ⟨cs,x,hc,hx,inv,rest⟩ := sim.inputs cert ready
       have actual := (effect_iff (engine d) _ _ _ _ _ _).mpr step.2.2
       have expected := (effect_iff (engine d) _ _ _ _ _ _).mpr
         (rotate_allowed (d := d) head hc hx).2.2
       have eq' := Option.some.inj (actual.symm.trans expected)
       subst delta
-      obtain ⟨extra,legal,pr,all,eqSync,contents⟩ := complete (fineHW d) ok inv
-        (by change front s.obs; unfold front; rw [sim.sync.pending]; exact head)
+      obtain ⟨extra,legal,pr,all,orig,others,eqSync,contents⟩ := complete (fineHW d) ok inv ready
       let u := walk b d s extra
       let e := done (A := A) Pipe.vec 0 vec []
       have sync : VF.SameSync u.obs o :=
         ⟨eqSync.pending.trans sim.sync.pending,eqSync.token.trans sim.sync.token⟩
+      have frontEnd : VF.head (machine b) u (call n) := by
+          unfold VF.head; rw [show u.origins = s.origins from orig]; exact ready
       have allowedEnd : legalStep b d u (.outer e) := by
-        refine ⟨fun _ => ⟨rfl,all⟩,⟨⟨?_,rfl⟩,rfl⟩,fun h => by contradiction,fun h => by contradiction⟩
+        refine ⟨fun _ => ⟨call n,function b,rfl,frontEnd,rfl,unique ok,all⟩,
+          ⟨⟨?_,rfl⟩,rfl⟩,fun h => by contradiction,trivial,fun h => by contradiction⟩
         rw [sync.pending]; exact head
       refine ⟨extra ++ [.outer e],(VF.steps_append ..).mpr ⟨legal,allowedEnd,trivial⟩,
         by rw [VF.project_append,pr]; rfl,by rw [VF.project_append,pr]; simp [e,VF.project,done,owner],?_⟩
       unfold walk VF.history
       rw [List.foldl_append]
-      refine retire_eq sync (contents.trans ?_)
+      refine retire_eq (s := u) sync (by rw [show u.origins = s.origins from orig]; exact sim.erases) frontEnd others (contents.trans ?_)
       funext a
       by_cases ha : a = Addr.ubX
       · simp [update,ha]
@@ -388,7 +439,7 @@ structure Verified (b : Body A) (d : Inputs (Block A)) (shape : Shape) (block : 
 
 theorem verified (ok : Correct b d.vf) (legal : Legal b d shape block allocator t) :
     Verified b d shape block allocator t := by
-  obtain ⟨⟨plans,owners⟩,nd,ck⟩ := (VF.legal_iff ..).mp legal
+  obtain ⟨⟨plans,owners⟩,ck⟩ := (VF.legal_iff ..).mp legal
   have own : Owned (VF.project t) := fun e he => List.mem_singleton.mp (owners e he)
   have bound : is_prefix (issued_by 0 (VF.project t)) (actions (Tile := Block A) (shape.ids block)) := by
     have h : is_prefix (issued_by 0 (VF.project t))
@@ -402,7 +453,7 @@ theorem verified (ok : Correct b d.vf) (legal : Legal b d shape block allocator 
     rw [full]
     exact loop_invariant d _ [] .uninit .uninit
   rw [issued] at quiet cert
-  obtain ⟨u,check,owned,iss,sim⟩ := forward ok t (.idle 0) ck own quiet cert
+  obtain ⟨u,check,owned,iss,sim⟩ := forward ok t (.idle {} (Origins.initial_erases _)) ck own quiet cert
   rw [← iss] at cert quiet
   have preserved : Cert d (lastObs d u) rest (post (finalLog d (shape.ids block) [])) :=
     invariant check owned quiet cert
@@ -436,7 +487,7 @@ theorem verified (ok : Correct b d.vf) (legal : Legal b d shape block allocator 
         (issued_by 0 (VF.project (t ++ more)),true) := by
       rw [show fineHW d = hardware (Tile := Block A) (dma d.perSeq) from rfl,plan,
         VF.project_append,issued_append,iss',issuedExtra,issued]
-    refine ⟨more,(VF.legal_iff ..).mpr ⟨⟨?_,?_⟩,nd,(VF.steps_append ..).mpr ⟨ck,steps'⟩⟩,?_,?_⟩
+    refine ⟨more,(VF.legal_iff ..).mpr ⟨⟨?_,?_⟩,(VF.steps_append ..).mpr ⟨ck,steps'⟩⟩,?_,?_⟩
     · intro entry mem; obtain rfl := List.mem_singleton.mp mem
       exact ⟨[],by simp [finished]⟩
     · rw [VF.project_append]
@@ -469,7 +520,7 @@ variable {vf : Block A → Block A → Block A} {X CS : Nat → A} {traces : Tra
 abbrev Run (b : Body A) (shape : Shape) (X CS : Nat → A) :=
   execution b shape X CS (kernel shape)
 
-def state (run : VF.GridExecution (Domain A) (Lanes A) shape.grid) (t : Traces shape A)
+def state (run : VF.GridExecution (Domain A) (Payload A) shape.grid) (t : Traces shape A)
     (i : Fin shape.grid) :=
   (VF.history run.machine run.hw ((run.program i).map Prod.fst) (VF.start run.memory) (t i)).obs
 
@@ -500,7 +551,7 @@ theorem exists_execution (ok : Correct b vf) :
     ∃ t : Traces shape A, (Run b shape X CS).Launch t ∧ (Run b shape X CS).DoneGrid t := by
   have start : (Run b shape X CS).Launch (fun _ => []) := by
     intro i
-    exact (VF.legal_iff ..).mpr ⟨⟨fun _ _ => ⟨_,rfl⟩,by simp [VF.project]⟩,unique ok,trivial⟩
+    exact (VF.legal_iff ..).mpr ⟨⟨fun _ _ => ⟨_,rfl⟩,by simp [VF.project]⟩,trivial⟩
   exact grid_can_finish (shape := shape) (traces := fun _ => []) ok start
 
 theorem prefix_safe (ok : Correct b vf) (legal : (Run b shape X CS).Launch traces) (i : Fin shape.grid) :
