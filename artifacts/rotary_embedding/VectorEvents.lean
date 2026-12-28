@@ -25,6 +25,11 @@ def known (v : Lanes A) : Payload A := fun i => some (v i)
 
 def initialized (n : Nat) (v : Payload A) := ∀ i : Fin 64, i.val < n → (v i).isSome = true
 
+-- 这是安全检查用的静态使用范围，未启用的通道不会造成读取错误。
+def InitializedUse (b : Body A) (j : Nat) (v : Payload A) :=
+  ∃ scan, AVE.sources (VectorCall.layout b.heads) b.ops = some scan ∧
+    ∀ n deps, (n,deps) ∈ scan.uses → j ∈ deps → initialized n v
+
 -- 未初始化标记对具体数值不作约束。两次独立读取并不共享某个选定的数。
 def Represents (v : Payload A) (concrete : Lanes A) :=
   ∀ l a, v l = some a → concrete l = a

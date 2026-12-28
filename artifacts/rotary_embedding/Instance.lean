@@ -1,4 +1,5 @@
 import Compiled
+import AccessSafety
 
 namespace RoPE.Instance
 open CoreTrace Compiled General
@@ -106,6 +107,14 @@ theorem prefix_safe {traces : Fine.Traces (compiledShape grid) A}
   rw [run_eq] at legal ⊢
   exact Fine.prefix_safe (refines arith) legal block
 
+theorem access_safe {traces : Fine.Traces (compiledShape grid) A}
+    (legal : (run arith grid X CS).Launch traces) (block : Fin grid.val) :
+    let exec := run arith grid X CS
+    Fine.AccessSafe (body arith) (compiledShape grid)
+      (VF.history exec.machine exec.hw [0] (VF.start exec.memory) (traces block)) := by
+  rw [run_eq] at legal ⊢
+  exact Fine.grid_access_safe (refines arith) legal block
+
 theorem element_once {traces : Fine.Traces (compiledShape grid) A}
     (legal : (run arith grid X CS).Launch traces) (done : (run arith grid X CS).DoneGrid traces)
     (addr : Fin ((compiledShape grid).B * (compiledShape grid).S * heads * 128)) :
@@ -141,6 +150,7 @@ theorem rotate_correct (X CS : Nat → Rat) {traces : Fine.Traces (compiledShape
 #print axioms lower_success
 #print axioms vector_success
 #print axioms prefix_safe
+#print axioms access_safe
 #print axioms element_once
 #print axioms grid_can_finish
 #print axioms vf_returns

@@ -222,6 +222,10 @@ def compute (s : State D V) : Event D V → Prop
   | .internal _ (.store ..) none => False
   | .internal .. => True
 
+-- 可达尝试不要求 M 或 E 成功。占位的载荷不参与控制、同步或依赖判断。
+def Attempt (s : State D V) (e : Event D V) :=
+  control m s e ∧ sync m h active s e ∧ dep m s e
+
 abbrev Rule (D : Domains) (V : Type) := State D V → Event D V → Prop
 def throughout (test : Rule D V) (s : State D V) : List (Event D V) → Prop
   | [] => True

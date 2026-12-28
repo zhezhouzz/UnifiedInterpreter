@@ -156,6 +156,20 @@ def eligible (o : Obs Tile) (slot : Slot (D Tile)) :=
   position_ok (o.pending slot.s slot.p) slot.j slot.i &&
   flag_ok (hw inputs) [0] o (.done slot.s slot.p slot.j slot.i [])
 
+-- 下列检查仅在证明证书中使用。在计算 snapshot 或检查 patch 之前检查每个候选。
+def prepared (o : Obs Tile) (op : Nat) : Bool :=
+  match op with
+  | Op.loadX => match o.contents Addr.inputX with
+    | some (source _) => (o.contents Addr.ubX).isSome
+    | _ => false
+  | Op.loadCS => match o.contents Addr.inputCS with
+    | some (source _) => (o.contents Addr.ubCS).isSome
+    | _ => false
+  | Op.store => match o.contents Addr.ubX, o.contents Addr.output with
+    | some (buffer _), some (output _) => true
+    | _, _ => false
+  | _ => false
+
 -- 穷举证书在每个可达状态检查 V 的队首和其他可完成条目，检查时忽略数据条件。
 def isolated (o : Obs Tile) (slot : Slot (D Tile)) : Bool :=
   match slot.p, slot.i with
@@ -167,7 +181,7 @@ def isolated (o : Obs Tile) (slot : Slot (D Tile)) : Bool :=
        | _, _ => false) &&
       (slots (h := hw inputs) [0] o).all fun other =>
         !eligible inputs o other || (other.p == Pipe.vec && other.j == 0)
-  | _, .operation op .. => op != Op.rotate
+  | _, .operation op .. => op != Op.rotate && (!eligible inputs o slot || prepared o op)
   | _, _ => true
 
 def audit (o : Obs Tile) :=

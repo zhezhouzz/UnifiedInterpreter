@@ -1,4 +1,5 @@
 import Compiled
+import AccessSafety
 
 namespace RoPE
 open CoreTrace
@@ -132,6 +133,10 @@ theorem verified (legal : Legal x cs allocator trace) :
 
 theorem memory_safe (legal : Legal x cs allocator trace) :
     initialized_reads (lastObs x cs trace) := (verified x cs legal).safe.1
+
+theorem access_safe (legal : Legal x cs allocator trace) :
+    Fine.AccessSafe body shape (VF.history machine hw [0] (VF.start (image x cs)) trace) :=
+  Fine.access_safe (d := summary x cs) (block := block) (a := allocator) (t := trace) refines legal rfl
 
 theorem race_free (legal : Legal x cs allocator trace) :
     ¬ race (lastObs x cs trace) := (verified x cs legal).safe.2
@@ -275,6 +280,7 @@ end Values
 #print axioms event_values
 #print axioms witnesses
 #print axioms memory_safe
+#print axioms access_safe
 #print axioms race_free
 #print axioms no_deadlock
 #print axioms can_finish

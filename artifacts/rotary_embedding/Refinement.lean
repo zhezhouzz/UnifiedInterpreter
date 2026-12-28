@@ -209,8 +209,8 @@ theorem ordinary (cert : Cert d o xs goal) (syn : Sync d o (done p j i delta))
         obtain ⟨rfl,rfl,rfl,rfl⟩ := Item.operation.inj eq
         contradiction
       | succ p =>
-        change (op != Op.rotate) = true at atV
-        have ne : op ≠ Op.rotate := by simpa using atV
+        have ne : op ≠ Op.rotate := by
+          simpa using (Bool.and_eq_true _ _).mp atV |>.1
         match op with
         | 0 | 1 | _+3 => rfl
         | 2 => contradiction
@@ -430,9 +430,35 @@ abbrev Finished (b : Body A) (d : Inputs (Block A)) (shape : Shape) (block : Fin
 abbrev last (b : Body A) (d : Inputs (Block A)) (t : Trace A) :=
   (walk b d (VF.start (image d)) t).obs
 
+-- 对任意前缀，队列与同步已允许的普通操作都有具体源数据和已分配的目标。
+theorem Sim.dma_prepared (sim : Sim b d o s) (cert : Cert d o xs goal) {op args r w}
+    (syn : VF.sync (machine b) (fineHW d) [0] s
+      (.outer (done p j (.operation op args r w) []))) (ne : p ≠ Pipe.vec) :
+    prepared s.obs op = true := by
+  have sync := (sync_done sim).mp syn
+  have other : VF.retiring (machine b) (done p j (.operation op args r w) []) = false := by
+    simp [VF.retiring,machine,ne]
+  obtain ⟨q,_,rfl⟩ := idle_of_other sim cert sync other
+  obtain ⟨m,eligibleNow⟩ := slot_mem cert sync
+  have busy : ¬ drained (fill (hw d) 0 o xs) := by
+    intro empty
+    unfold drained at empty
+    simp [slots,empty,visible] at m
+  have auditNow : audit d (fill (hw d) 0 o xs) = true := cert.audit busy
+  have atD := List.all_eq_true.mp auditNow _ m
+  cases p with
+  | zero => contradiction
+  | succ p =>
+    simp only [isolated,eligibleNow,Bool.not_true,Bool.false_or,Bool.and_eq_true] at atD
+    exact atD.2
+
 structure Verified (b : Body A) (d : Inputs (Block A)) (shape : Shape) (block : Fin shape.grid)
     (allocator : Allocator (Domain A)) (t : Trace A) : Prop where
   safe : initialized_reads (last b d t) ∧ ¬ race (last b d t)
+  vfReady : ∀ n, VF.head (machine b) (walk b d (VF.start (image d)) t) (call n) →
+    ∃ cs x, Consistent b d.vf cs x n (walk b d (VF.start (image d)) t)
+  dmaReady : ∀ p j op args r w, VF.sync (machine b) (fineHW d) [0] (walk b d (VF.start (image d)) t)
+    (.outer (done p j (.operation op args r w) [])) → p ≠ Pipe.vec → prepared (last b d t) op = true
   refineTrace : Finished b d shape block allocator t →
     ∃ u, Pipeline.Legal shape d block u ∧ Pipeline.Finished shape d block u ∧ last b d t = lastObs d u
   extend : ∃ rest, Legal b d shape block allocator (t ++ rest) ∧ Finished b d shape block allocator (t ++ rest)
@@ -457,7 +483,10 @@ theorem verified (ok : Correct b d.vf) (legal : Legal b d shape block allocator 
   rw [← iss] at cert quiet
   have preserved : Cert d (lastObs d u) rest (post (finalLog d (shape.ids block) [])) :=
     invariant check owned quiet cert
-  refine ⟨sim.safe preserved,?_,?_⟩
+  refine ⟨sim.safe preserved,?_,fun _ _ _ _ _ _ => sim.dma_prepared preserved,?_,?_⟩
+  · intro n head
+    obtain ⟨cs,x,_,_,inv,_⟩ := sim.inputs preserved head
+    exact ⟨cs,x,inv⟩
   · intro term
     have planEnd : control_plan (fineHW d) allocator 0 (cmd shape block) (env 0) =
         (issued_by 0 (VF.project t),true) := term.1 _ (.head _)
