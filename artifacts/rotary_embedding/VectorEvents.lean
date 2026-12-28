@@ -6,6 +6,8 @@ open CoreTrace Pipeline General
 
 abbrev Domain (A : Type) := D (Block A)
 abbrev Outer (A : Type) := CoreTrace.Event (Domain A)
+-- 外层 Option 表示事件或访问是否存在；内层 none 表示未初始化，不是某个固定数。
+abbrev Payload (A : Type) := Lanes (Option A)
 abbrev State (A : Type) := VF.State (Domain A) (Lanes A)
 abbrev Event (A : Type) := VF.Event (Domain A) (Lanes A)
 abbrev Trace (A : Type) := List (Event A)
@@ -21,6 +23,45 @@ structure Body (A : Type) where
   heads : Nat
   ops : List AVE.Instruction
   decoded : (scan arith heads ops (fun _ => none)).isSome = true
+
+def known (v : Lanes A) : Payload A := fun i => some (v i)
+
+def initialized (n : Nat) (v : Payload A) := ∀ i : Fin 64, i.val < n → (v i).isSome = true
+
+-- 未初始化标记对具体数值不作约束。两次独立读取并不共享某个选定的数。
+def Represents (v : Payload A) (concrete : Lanes A) :=
+  ∀ l a, v l = some a → concrete l = a
+
+def restrict (n : Nat) (v : Payload A) : Payload A := fun i => if i.val < n then v i else none
+
+-- 视图决定起算地址和程序权限。实际落在哪个物理槽只看绝对地址。
+def ubView (h bank : Nat) : Location.View :=
+  if bank = 0 then ⟨.ub,0,2048,false⟩ else ⟨.ub,2048,2048*h,true⟩
+
+def ubSpan (h : Nat) (a : VF.Address) (write : Bool) (count : Nat := 64)
+    (valid : Bool := true) : Location.Span :=
+  ⟨ubView h a.1,4*a.2,4,count,4,write,valid⟩
+
+-- 这个实例只解释 256 字节对齐、不跨槽的访问。超出模型范围仍可检查尝试。
+def slot (h : Nat) (p : Location.Span) : Option (Nat × Nat) :=
+  if p.start % 256 = 0 ∧ p.count ≤ 64 ∧ p.start < 2048 + 2048*h then
+    if p.start < 2048 then some (Addr.ubCS,p.start / 256)
+    else some (Addr.ubX,(p.start - 2048) / 256)
+  else none
+
+def cellValues (cell : Cell (Domain A)) (i : Nat) : Option (Payload A) := do
+  let f ← parts cell
+  return fun l => (f i l).map (fun tile => tile i l)
+
+-- 完整覆盖已知向量时保持紧凑表示。其余情况只更新启用的 lane，包括首次写入。
+def replace (cell : Cell (Domain A)) (i n : Nat) (v : Payload A) : Option (Cell (Domain A)) := do
+  if let buffer x := cell then
+    if n = 64 then
+      if hv : ∀ l, (v l).isSome = true then
+        return buffer (update x i (fun l => (v l).get (hv l)))
+  let old ← parts cell
+  return data (.pieces (fun k l =>
+    if k = i ∧ l.val < n then (v l).map (fun a _ _ => a) else old k l))
 
 def read (mem : Memory (Domain A)) (a : VF.Address) : Option (Lanes A) := do
   let bank ← match a.1 with

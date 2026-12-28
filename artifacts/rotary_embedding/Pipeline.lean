@@ -31,10 +31,15 @@ namespace Pipeline
 -- 每条流拥有两块私有 UB。GM 输入按 tile 索引，GM 输出记录实际的写入次序。
 abbrev Log (Tile : Type) := List (Nat × Tile)
 
+-- 稀疏表示按向量和 lane 保存最后提供该元素的 tile。none 表示没有有效数值。
+abbrev Parts (Tile : Type) := Nat → Fin 64 → Option Tile
+
 inductive Bank (Tile : Type) where
   | source (read : Nat → Tile)
   | buffer (value : Tile)
   | output (writes : Log Tile)
+  | pieces (cells : Parts Tile)
+  | partialOutput (writes : Log (Parts Tile))
 
 abbrev rotaryDomains (Tile : Type) : Domains where
   float_type := Bank Tile
@@ -85,15 +90,37 @@ def footprint : Nat → Option (List Nat × List Nat)
   | Op.store  => some ([Addr.ubX, Addr.output], [Addr.output])
   | _ => none
 
+-- 舍弃初始化信息会掩盖错误。非完整搬出保留每个 lane 的有效性和实际写入次序。
+def parts : Cell (D Tile) → Option (Parts Tile)
+  | .uninit => some (fun _ _ => none)
+  | buffer t => some (fun _ _ => some t)
+  | .stored (.float (.pieces f)) => some f
+  | _ => none
+
+def logParts : Cell (D Tile) → Option (Log (Parts Tile))
+  | output ws => some (ws.map fun p => (p.1, fun _ _ => some p.2))
+  | .stored (.float (.partialOutput ws)) => some ws
+  | _ => none
+
+-- 搬运和字节范围使用同一个动态 tile 下标。
+def dmaIndex (perSeq op : Nat) (tile : Int) :=
+  if op = Op.loadCS then tile.toNat % perSeq else tile.toNat
+
 -- 依次匹配操作、参数和按 footprint 顺序读取的内容，返回实际写入。
 def dma (perSeq : Nat) : Nat → List (Value (rotaryDomains Tile)) →
     Patch (rotaryDomains Tile) → Option (Patch (rotaryDomains Tile))
   | Op.loadX, [.int tileId], [(Addr.inputX, source x)] =>
-    some [(Addr.ubX, buffer (x tileId.toNat))]
+    some [(Addr.ubX, buffer (x (dmaIndex perSeq Op.loadX tileId)))]
   | Op.loadCS, [.int tileId], [(Addr.inputCS, source cs)] =>
-    some [(Addr.ubCS, buffer (cs (tileId.toNat % perSeq)))]
+    some [(Addr.ubCS, buffer (cs (dmaIndex perSeq Op.loadCS tileId)))]
+  | Op.loadX, [.int _], [(Addr.inputX, .uninit)] => some [(Addr.ubX, .uninit)]
+  | Op.loadCS, [.int _], [(Addr.inputCS, .uninit)] => some [(Addr.ubCS, .uninit)]
   | Op.store, [.int tileId], [(Addr.ubX, buffer result), (Addr.output, output writes)] =>
-    some [(Addr.output, output ((tileId.toNat, result) :: writes))]
+    some [(Addr.output, output ((dmaIndex perSeq Op.store tileId, result) :: writes))]
+  | Op.store, [.int tileId], [(Addr.ubX, src), (Addr.output, dst)] => do
+    let payload ← parts src
+    let writes ← logParts dst
+    return [(Addr.output, data (.partialOutput ((dmaIndex perSeq Op.store tileId, payload) :: writes)))]
   | _, _, _ => none
 
 -- 旧的整块计算仅用于循环证书。

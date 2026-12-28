@@ -3,7 +3,7 @@ import CoreLanguage.Axiomatic.Arithmetic
 
 namespace CoreTrace.AVE
 
--- 指令名和 SSA 编号列表。向量值的类型由调用方指定，掩码为 ALL。
+-- 指令名和 SSA 编号列表。向量值的类型由调用方指定，顺序参考解释器只处理 ALL。
 abbrev Instruction := String × List Nat
 
 structure Layout where
@@ -20,21 +20,25 @@ structure State (α : Type) where
 
 variable {α : Type}
 
--- 按行主序计算连续视图的偏移，检查每个维度和末尾向量的范围。
-def offset (width rowOffset : Nat) : List Nat → List Nat → Option Nat
-  | [size], [index] =>
-    if index + width ≤ size then some (rowOffset * size + index) else none
-  | size :: shape, index :: indices =>
-    if index < size then offset width (rowOffset * size + index) shape indices else none
+-- 解码保留行主序元素偏移和各维是否越界。形状与坐标的秩不匹配才无法定位。
+def offset (width rowOffset : Nat) : List Nat → List Nat → Option (Nat × Bool)
+  | [size], [index] => some (rowOffset * size + index, decide (index + width ≤ size))
+  | size :: shape, index :: indices => do
+    let (start, valid) ← offset width (rowOffset * size + index) shape indices
+    return (start, decide (index < size) && valid)
   | _, _ => none
 
--- 输入为索引的 SSA 编号，返回缓冲区中的向量编号。
-def address (layout : Layout) (state : State α) (bufferId : Nat) (indexIds : List Nat) :
-    Option Nat := do
+def locate (layout : Layout) (state : State α) (bufferId : Nat) (indexIds : List Nat)
+    (count : Nat) : Option (Nat × Bool) := do
   let shape ← layout.shapes.lookup bufferId
   let coordinates ← traverse (fun id => state.indices.lookup id) indexIds
-  let start ← offset layout.width 0 shape coordinates
-  guard (layout.width > 0 && start % layout.width == 0)
+  offset count 0 shape coordinates
+
+-- 列表形式的顺序参考计算只支持视图内完整向量。事件解码直接使用 locate。
+def address (layout : Layout) (state : State α) (bufferId : Nat) (indexIds : List Nat) :
+    Option Nat := do
+  let (start, valid) ← locate layout state bufferId indexIds layout.width
+  guard (valid && layout.width > 0 && start % layout.width == 0)
   return start / layout.width
 
 /-- 新定义写入列表头部。每次使用读取当前状态中最近一次定义的寄存器值。 -/

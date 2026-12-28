@@ -9,7 +9,7 @@ globs = ["CoreLanguage.+"]
 [[lean_lib]]
 name = "RotaryEmbedding"
 srcDir = "artifacts/rotary_embedding"
-roots = ["Grid", "Pipeline", "Kernel", "Specification", "VectorCall", "General", "VectorEvents", "VectorProof", "Refinement", "Compiled", "RoPE"]
+roots = ["Grid", "Pipeline", "Kernel", "Specification", "VectorCall", "General", "VectorEvents", "VectorProof", "Refinement", "AccessSafety", "Compiled", "RoPE", "MemoryExamples"]
 
 [[lean_lib]]
 name = "Instance"

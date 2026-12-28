@@ -54,7 +54,7 @@ proofs: lean rocq
 
 general: dirs
 	$(MAKE) -f lean/Makefile BUILD=$(BUILD)/lean LEAN="$(LEAN)" all
-	for f in Grid Pipeline Kernel Specification VectorCall General VectorEvents VectorProof Refinement Compiled; do \
+	for f in Grid Pipeline Kernel Specification VectorCall General VectorEvents VectorProof Refinement AccessSafety Compiled; do \
 	  LEAN_PATH="$(abspath $(BUILD))/lean" $(LEAN) -R $(EX) -o $(BUILD)/lean/$$f.olean $(EX)/$$f.lean || exit 1; \
 	done
 
@@ -64,6 +64,7 @@ family: export-program general
 
 lean: general
 	LEAN_PATH="$(abspath $(BUILD))/lean" $(LEAN) -R $(EX) -o $(BUILD)/lean/RoPE.olean $(EX)/RoPE.lean
+	LEAN_PATH="$(abspath $(BUILD))/lean" $(LEAN) -R $(EX) -o $(BUILD)/lean/MemoryExamples.olean $(EX)/MemoryExamples.lean
 
 rocq: dirs
 	for f in Syntax Events TraceSemantics SerializedTrace; do \
