@@ -1,15 +1,17 @@
 # rotary_embedding 的 HIVM 导出与轨迹验证
 
+[参数化验证](#参数化验证) · [验证命令](#验证命令) · [单 tile 回归](#单个-tile-的回归用例) · [环境配置](#环境配置与回归检查) · [内存规则与边界](../../lean/semantics.md#内存)
+
 ## 参数化验证
 
-[验证说明](verification.md) 包含 TLA 源码、旋转公式、循环不变式和公理。对任意正的批次大小 `B`、可被 4 整除的正序列长度 `S`、注意力头数 `1 ≤ H ≤ 16` 和任意正的一维网格大小 `G`，Lean 证明所有合法终止轨迹族在精确有理数模型下的输出满足旋转公式。每个实例的 UB 私有，X 和 CS 只读，OUT 根据已证明互不重叠的写入记录合并。数学整数模型要求实际索引运算无溢出。
+[验证说明](verification.md) 包含 TLA 源码、旋转公式、循环不变式和公理。对[已验证的 19 份投影](report.md#验证范围)，每份固定批次、序列长度和注意力头数，允许任意输入及大于零的网格大小 `G`。Lean 证明所有合法终止轨迹族在精确有理数模型下的输出满足旋转公式。每个实例的 UB 私有，X 和 CS 只读，OUT 根据已证明互不重叠的写入记录合并。数学整数模型要求实际索引运算无溢出。
 
 ### 从正确性定理阅读源码
 
 1. [Instance.rotate_correct](Instance.lean) 使用投影的 B、S、H 和任意正的网格大小。结论中的 [Spec](Specification.lean) 只依赖输入、形状、算术和输出读取函数。`InstructionSpec` 保留任意算术模型的指令顺序，`Spec` 在 `Rat` 上给出旋转公式。
-2. 两个前提使用同一个 `Instance.run`。[VF.GridExecution.Launch 和 DoneGrid](../../lean/CoreLanguage/Axiomatic/VF.lean) 分别调用 `VF.trace_semantics` 和 `VF.terminated`。四项规则见 [通用语义](../../lean/README.md)。
-3. [Compiled.execution](Compiled.lean) 使用 `lower` 解码的入口和 [Fine.machine](VectorEvents.lean)。[AVE.scan](../../lean/CoreLanguage/Axiomatic/AVEEvents.lean) 从投影的 `vectorOps` 提取连续向量访问，用本次调用的读值和 64 通道算术计算可写入的值。每个 block 一条轨迹，VLoad 与 VStore 分别读取和修改事件当时的 UB。
-4. `decoded_control` 检查协议，`event_code` 检查任意部分采样下的地址和数据依赖，`refines` 联系顺序计算和指令公式。`Fine.refine_grid` 将实际输出和写入次数传给循环证明。
+2. 两个前提使用同一个 `Instance.run`。[VF.GridExecution.Launch 和 DoneGrid](../../lean/CoreLanguage/Axiomatic/VF.lean#L284-L285) 分别检查[五组公理](../../lean/semantics.md)与终止条件。
+3. [Compiled.execution](Compiled.lean) 使用 `lower` 解码的入口和 [Fine.machine](VectorEvents.lean)。每个 block 一条轨迹，VLoad 与 VStore 分别读取和修改事件当时的 UB。[AVE.dependencies 和 AVE.storeFunctions](../../lean/CoreLanguage/Axiomatic/AVEEvents.lean) 对同一份 `vectorOps` 分别提取依赖、生成按 Store 编号索引的求值函数。E1 在每次写入时，只用同次调用已经取得的依赖读值计算该结果。
+4. `decoded_control` 检查协议，`event_code` 核对指令编号、地址、屏障和寄存器依赖，`event_values` 核对每个写入函数在部分读记录上的计算。`refines` 联系顺序计算和指令公式。`Fine.refine_grid` 将实际输出和写入次数传给循环证明。
 
 | 模块 | 证明内容 |
 | --- | --- |
@@ -20,6 +22,8 @@
 | [VectorEvents.lean](VectorEvents.lean) | 定义 UB 地址、读写及真实执行，另列逐向量证明目标 |
 | [VectorProof.lean](VectorProof.lean) | 证明原地更新前已读取旧值，任意合法的内部执行前缀都可补齐，最终 X 等于顺序计算 |
 | [Refinement.lean](Refinement.lean) | `isolate` 从队列证书推出访存隔离，`forward` 和 `backward` 分别证明任意执行的精化和后续执行的存在性 |
+| [AccessSafety.lean](AccessSafety.lean) | 以控制、同步和依赖允许的下一次访问为起点，证明 DMA 与 VF 访问的字节范围、权限、有效数据使用和完成可行性 |
+| [MemoryExamples.lean](MemoryExamples.lean) | 反例覆盖越界别名、物理域外尝试、掩码、未初始化传播、越权、重复写与缺少同步 |
 | [Compiled.lean](Compiled.lean) | 解码控制程序，`values` 证明 [顺序计算](VectorCall.lean) 满足逐向量公式 |
 | [Instance.lean](Instance.lean) | 为具体投影证明执行存在、前缀安全、可延伸性、逐元素写入唯一性和两种输出规格 |
 
@@ -31,14 +35,14 @@
 
 ```sh
 make -f artifacts/rotary_embedding/Makefile general
-LEAN_PATH="$PWD/_build/rope/check/lean" leanchecker -v CoreLanguage.Axiomatic Grid Pipeline Kernel VectorCall Specification General VectorEvents VectorProof Refinement Compiled
+LEAN_PATH="$PWD/_build/rope/check/lean" leanchecker -v CoreLanguage.Axiomatic Grid Pipeline Kernel VectorCall Specification General VectorEvents VectorProof Refinement AccessSafety Compiled
 ```
 
 按下文配置好 `BIN` 和 `TLA_SRC` 后，可为任意符合源程序要求且循环上界可表示为有符号 i32 的形状编译并检查 HIVM。例如
 
 ```sh
 make -f artifacts/rotary_embedding/Makefile family B=2 S=120 H=8 BUILD=_build/rope/family BIN="$BIN" TLA_SRC="$TLA_SRC"
-LEAN_PATH="$PWD/_build/rope/family/lean" leanchecker -v CoreLanguage.Axiomatic Grid Pipeline Kernel VectorCall Specification General VectorEvents VectorProof Refinement Compiled Instance
+LEAN_PATH="$PWD/_build/rope/family/lean" leanchecker -v CoreLanguage.Axiomatic Grid Pipeline Kernel VectorCall Specification General VectorEvents VectorProof Refinement AccessSafety Compiled Instance
 ```
 
 在这个命令中，编译期常量决定了 60 个 tile 和向量函数的指令。运行时网格大小仍为参数。
@@ -78,15 +82,16 @@ LEAN_PATH="$PWD/_build/rope/family/lean" leanchecker -v CoreLanguage.Axiomatic G
 两个 `control` 动作，共有 15 次发射。两个控制动作不进入队列，全流水线屏障进入三个队列，共有 15 次完成。
 MTE3 到 MTE2、MTE2 到 V 和 V 到 MTE3 分别拥有独立的二值令牌，第一条边使用两次。
 
-单 tile 和参数化实例使用相同的内存模型。GM X、CS、OUT 和 UB X、CS 分别映射到地址 0、1、2、3、4。
-VF 地址为视图编号和 64 元素向量下标，视图 0 指向 UB CS，视图 1 指向 UB X。
-单 tile 还有 16 次 VLoad 和 8 次 VStore，均在 VF 发射和完成之间发生。独立向量可以交错执行。
+单 tile 和参数化实例都使用五个逻辑存储区，GM X、CS、OUT 和 UB X、CS 的编号分别为 0、1、2、3、4。它们与字节地址分开。
+VF 记录视图编号和相对元素偏移。视图 0 从 UB 字节 0 起算，视图 1 从字节 2048 起算。每个 FP32 占四字节，每个完整向量占 256 字节。[实际位置](VectorEvents.lean#L44-L83)决定取值和写入，[原视图](AccessSafety.lean#L10-L34)用于判断越界和程序写权限。
+单 tile 的 [VF 发射](RoPE.lean#L74-L80)位于流 0，发射序号为 7。16 次 VLoad 和 8 次 VStore 共用该调用身份，按程序出现次序从 0 编至 23。独立向量可以交错执行。
 VF 完成时只检查事件是否齐全并释放队列项。MTE3 读取已经更新的 UB，向输出记录追加一个 tile。
 
 | Lean 定理 | 已证明的性质 |
 | --- | --- |
-| `event_code`、`refines`、`vector_code` | 对应真实访存和顺序计算，UB X 的八个半行各写入一次，最终输出满足逐向量公式 |
+| `event_code`、`event_values`、`refines`、`vector_code` | 对应真实访存和顺序计算，UB X 的八个半行各写入一次，最终输出满足逐向量公式 |
 | `memory_safe`、`race_free` | 对任意合法前缀，所有已开放的读取都能取得已初始化的值，任意两个已开放操作之间没有访问冲突 |
+| `access_safe` | 不预设访问成功。每个候选搬运和 VF 访存都在原对象内且满足程序写权限，有效通道使用已初始化的值 |
 | `progress`、`no_deadlock`、`can_finish` | 每条合法前缀都能扩展到终止，尚未终止时存在下一事件，程序不会死锁 |
 | `complete_execution`、`witnesses` | 存在满足程序语义的终止轨迹，X 和 CS 两种搬入完成次序都能产生指定输出 |
 | `terminal`、`rotate_correct` | 对任意满足 `VF.trace_semantics` 和 `VF.terminated` 的轨迹，三条同步边上的令牌均已消费，GM OUT 满足 `Spec` |
@@ -107,7 +112,7 @@ Rocq 保留原流水线模型。证明范围不含跨证明系统的等价性、
 
 ```sh
 make -f artifacts/rotary_embedding/Makefile lean
-LEAN_PATH="$PWD/_build/rope/check/lean" leanchecker -v CoreLanguage.Axiomatic Grid Pipeline Kernel VectorCall Specification General VectorEvents VectorProof Refinement Compiled RoPE
+LEAN_PATH="$PWD/_build/rope/check/lean" leanchecker -v CoreLanguage.Axiomatic Grid Pipeline Kernel VectorCall Specification General VectorEvents VectorProof Refinement AccessSafety Compiled RoPE MemoryExamples
 ```
 
 同时检查 Rocq 证明需要 Rocq 9.0.0。
