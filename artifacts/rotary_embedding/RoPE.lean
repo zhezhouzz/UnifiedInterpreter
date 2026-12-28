@@ -71,6 +71,12 @@ theorem plan (allocator : Allocator D) :
   rfl
 
 theorem count : acts.length = 15 := by decide +kernel
+theorem issue_ordinals :
+    acts[3]? = some (.submit Pipe.mte2 (Pipeline.loadX 0)) ∧
+    acts[4]? = some (.submit Pipe.mte2 (Pipeline.loadCS 0)) ∧
+    acts[7]? = some (.submit Pipe.vec Pipeline.vec) ∧
+    acts[14]? = some (.fence .all) := ⟨rfl,rfl,rfl,rfl⟩
+
 theorem quiet : acts.all (SingleStream.simple hw 0) = true := by decide +kernel
 
 -- 独立的顺序计算用于核对指令公式、写入次序和视图范围。

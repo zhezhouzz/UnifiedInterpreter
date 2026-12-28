@@ -11,7 +11,7 @@ export TMP := $(TMPDIR)
 .PHONY: all library tests dirs
 all: library tests
 library: $(OUT)/SingleStream.olean $(OUT)/AVESerial.olean $(OUT)/AVEEvents.olean
-tests: $(OUT)/ResourceExamples.olean $(OUT)/VFExamples.olean
+tests: $(OUT)/OriginExamples.olean $(OUT)/VFExamples.olean
 
 dirs:
 	mkdir -p $(TMPDIR) $(OUT)
@@ -30,7 +30,9 @@ $(OUT)/SingleStream.olean: $(OUT)/Completion.olean
 $(OUT)/Serial.olean: $(OUT)/SerializedTrace.olean
 $(OUT)/AVE.olean: $(OUT)/Syntax.olean $(OUT)/Arithmetic.olean
 $(OUT)/AVESerial.olean: $(OUT)/AVE.olean $(OUT)/Serial.olean
-$(OUT)/VF.olean: $(OUT)/TraceSemantics.olean
+$(OUT)/Origins.olean: $(OUT)/Synchronization.olean
+$(OUT)/VF.olean: $(OUT)/TraceSemantics.olean $(OUT)/Origins.olean
 $(OUT)/AVEEvents.olean: $(OUT)/AVE.olean $(OUT)/VF.olean
 $(OUT)/ResourceExamples.olean: $(OUT)/SerializedTrace.olean
+$(OUT)/OriginExamples.olean: $(OUT)/ResourceExamples.olean $(OUT)/Origins.olean
 $(OUT)/VFExamples.olean: $(OUT)/ResourceExamples.olean $(OUT)/AVEEvents.olean
