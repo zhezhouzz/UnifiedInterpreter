@@ -53,7 +53,16 @@ theorem register_use (state : State α) (dst id : Nat) (value : α) :
   by_cases same : id = dst <;> simp [registerValue, defineRegister, List.lookup, same]
   rw [show (id == dst) = false by simp [same]]
 
-def step (arith : Arithmetic α) (layout : Layout) (state : State α) (op : Instruction) :
+-- 共享 SSA 操作数、掩码和定义位置。寄存器中可以保存数值或来源 Load 的指令编号集合。
+structure RegisterOps (α : Type) where
+  neg : α → α
+  mul : α → α → α
+  add : α → α → α
+
+def numerical (arith : Arithmetic α) : RegisterOps α :=
+  ⟨arith.neg, arith.mul, arith.add⟩
+
+def registerStep (ops : RegisterOps α) (state : State α) (op : Instruction) :
     Option (State α) := do
   let put := defineRegister state
   let reg := registerValue state
@@ -62,29 +71,34 @@ def step (arith : Arithmetic α) (layout : Layout) (state : State α) (op : Inst
     return { state with indices := (dst, value) :: state.indices }
   | ("ave.hir.pge", [dst]) =>
     return { state with masks := dst :: state.masks }
+  | ("ave.hir.vneg", [dst, src, mask]) =>
+    guard (state.masks.contains mask)
+    return put dst (ops.neg (← reg src))
+  | ("ave.hir.vmul", [dst, left, right, mask]) =>
+    guard (state.masks.contains mask)
+    return put dst (ops.mul (← reg left) (← reg right))
+  | ("ave.hir.vmula", [dst, acc, left, right, mask]) =>
+    guard (state.masks.contains mask)
+    return put dst (ops.add (← reg acc) (ops.mul (← reg left) (← reg right)))
+  | _ => none
+
+def step (arith : Arithmetic α) (layout : Layout) (state : State α) (op : Instruction) :
+    Option (State α) := do
+  match op with
   | ("ave.hir.vload", dst :: bufferId :: indices) =>
     let data ← state.buffers.lookup bufferId
     let vector ← address layout state bufferId indices
-    return put dst (← data[vector]?)
-  | ("ave.hir.vneg", [dst, src, mask]) =>
-    guard (state.masks.contains mask)
-    return put dst (arith.neg (← reg src))
-  | ("ave.hir.vmul", [dst, left, right, mask]) =>
-    guard (state.masks.contains mask)
-    return put dst (arith.mul (← reg left) (← reg right))
-  | ("ave.hir.vmula", [dst, acc, left, right, mask]) =>
-    guard (state.masks.contains mask)
-    return put dst (arith.add (← reg acc) (arith.mul (← reg left) (← reg right)))
+    return defineRegister state dst (← data[vector]?)
   | ("ave.hir.masked_store", bufferId :: args) =>
     let src :: mask :: reversedIndices := args.reverse | none
     guard (state.masks.contains mask)
     let vector ← address layout state bufferId reversedIndices.reverse
     let data ← state.buffers.lookup bufferId
     guard (vector < data.length)
-    let updated := data.set vector (← reg src)
+    let updated := data.set vector (← registerValue state src)
     return { state with
       buffers := (bufferId, updated) :: state.buffers
       writes := (bufferId, vector) :: state.writes }
-  | _ => none
+  | _ => registerStep (numerical arith) state op
 
 end CoreTrace.AVE

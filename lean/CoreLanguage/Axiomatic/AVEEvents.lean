@@ -62,4 +62,10 @@ def effects (arith : Arithmetic V) (layout : Layout) (ops : List Instruction)
   let (first,rest) := final.loads.reverse.partition (·.1 == 0)
   return ⟨first ++ rest, final.stores.reverse, final.fences.reverse⟩
 
+-- 将实际算术提升到部分读记录。只有选中的 Store 会调用它所用的寄存器函数。
+def onReads (arith : Arithmetic V) : RegisterOps (StoreFn V) where
+  neg x r := (x r).map arith.neg
+  mul x y r := do return arith.mul (← x r) (← y r)
+  add x y r := do return arith.add (← x r) (← y r)
+
 end CoreTrace.AVE

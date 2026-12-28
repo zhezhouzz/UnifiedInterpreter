@@ -34,6 +34,11 @@ def Represents (v : Payload A) (concrete : Lanes A) :=
 
 def restrict (n : Nat) (v : Payload A) : Payload A := fun i => if i.val < n then v i else none
 
+def liftOp (op : A → A → A) (x y : Option A) : Option A := do return op (← x) (← y)
+
+def tracked (a : Arithmetic A) : Arithmetic (Payload A) :=
+  VectorCall.lanes ⟨Option.map a.neg, liftOp a.add, liftOp a.sub, liftOp a.mul, liftOp a.div⟩
+
 -- 视图决定起算地址和程序权限。实际落在哪个物理槽只看绝对地址。
 def ubView (h bank : Nat) : Location.View :=
   if bank = 0 then ⟨.ub,0,2048,false⟩ else ⟨.ub,2048,2048*h,true⟩
@@ -102,6 +107,68 @@ def execution (b : Body A) (shape : Shape) (X CS : Nat → A)
 
 -- 以下结构只用于证明。每次调用可按任意满足寄存器依赖的次序完成访存。
 variable (b : Body A)
+
+-- 每行先读两个系数，再为每个 head 读两个向量、写两个向量。
+-- 下面的编号公式只用于证明，matchesCode 在实际编译指令上核对它们。
+def csId (h i : Nat) := (4*h+2)*(i/2) + i%2
+def xId (h i : Nat) := (4*h+2)*(i/2/h) + (4*(i/2%h) + 2 + i%2)
+def writeId (h i : Nat) := (4*h+2)*(i/2/h) + (4*(i/2%h) + 4 + i%2)
+
+-- 从程序位置恢复证明中使用的向量下标。类别 0、1、2 分别表示 CS 读、X 读、X 写。
+def label (h j : Nat) : Nat × Nat :=
+  let row := j / (4*h+2)
+  let slot := j % (4*h+2)
+  if slot < 2 then (0,2*row + slot)
+  else (if (slot-2)%4 < 2 then 1 else 2, 2*(h*row + (slot-2)/4) + slot%2)
+
+@[simp] theorem label_cs (h i : Nat) : label h (csId h i) = (0,i) := by
+  have bd : i%2 < 4*h+2 := by omega
+  simp only [label,csId,Nat.mul_add_div (by omega : 4*h+2 > 0),Nat.mul_add_mod,
+    Nat.div_eq_of_lt bd,Nat.mod_eq_of_lt bd,Nat.add_zero,if_pos (by omega : i%2 < 2)]
+  exact Prod.ext rfl (by dsimp; omega)
+
+theorem label_x {h : Nat} (pos : 0 < h) (i : Nat) : label h (xId h i) = (1,i) := by
+  have lt := Nat.mod_lt (i/2) pos
+  have bd : 4*(i/2%h)+2+i%2 < 4*h+2 := by omega
+  have div := Nat.div_add_mod (i/2) h
+  simp only [label,xId,Nat.mul_add_div (by omega : 4*h+2 > 0),Nat.mul_add_mod,
+    Nat.div_eq_of_lt bd,Nat.mod_eq_of_lt bd,Nat.add_zero]
+  split
+  · omega
+  · exact Prod.ext (by dsimp; split <;> omega) (by dsimp; omega)
+
+theorem label_write {h : Nat} (pos : 0 < h) (i : Nat) : label h (writeId h i) = (2,i) := by
+  have lt := Nat.mod_lt (i/2) pos
+  have bd : 4*(i/2%h)+4+i%2 < 4*h+2 := by omega
+  have div := Nat.div_add_mod (i/2) h
+  simp only [label,writeId,Nat.mul_add_div (by omega : 4*h+2 > 0),Nat.mul_add_mod,
+    Nat.div_eq_of_lt bd,Nat.mod_eq_of_lt bd,Nat.add_zero]
+  split
+  · omega
+  · exact Prod.ext (by dsimp; split <;> omega) (by dsimp; omega)
+
+def writesFor {V : Type} (h : Nat) (f : Nat → V) :=
+  (List.range (8*h)).map (fun i => (writeId h i, f i))
+
+def sources (h i : Nat) :=
+  let lo := 2 * (i / 2)
+  let c := 2 * (i / 2 / h)
+  if i % 2 == 0 then
+    [xId h (lo+1),csId h (c+1),xId h lo,csId h c]
+  else
+    [xId h (lo+1),csId h c,xId h lo,csId h (c+1)]
+
+-- 仅在证明中展开一对输出的四个 SSA 来源。核对的是部分读记录上的函数。
+def rowFunction (i : Nat) : VF.StoreFn (Payload A) :=
+  let lo := 2 * (i / 2)
+  let co := 2 * (i / 2 / b.heads)
+  let ops := AVE.onReads (tracked b.arith)
+  let x : VF.StoreFn (Payload A) := fun r => r (xId b.heads lo)
+  let y : VF.StoreFn (Payload A) := fun r => r (xId b.heads (lo+1))
+  let c : VF.StoreFn (Payload A) := fun r => r (csId b.heads co)
+  let s : VF.StoreFn (Payload A) := fun r => r (csId b.heads (co+1))
+  if i % 2 == 0 then ops.add (ops.mul y (ops.neg s)) (ops.mul x c)
+  else ops.add (ops.mul y c) (ops.mul x s)
 
 def loads (heads : Nat) : List VF.Address :=
   (List.range 8).map (0, ·) ++ (List.range (8 * heads)).map (1, ·)

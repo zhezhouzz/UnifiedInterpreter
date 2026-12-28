@@ -4,6 +4,8 @@ import CoreLanguage.Axiomatic.TraceSemantics
 namespace CoreTrace.VF
 
 abbrev Address := Nat × Nat
+abbrev Reads (V : Type) := Nat → Option V
+abbrev StoreFn (V : Type) := Reads V → Option V
 abbrev Samples (V : Type) := Address → Option V
 
 inductive Direction where
